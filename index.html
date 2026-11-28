@@ -3776,7 +3776,7 @@
         const insufficient = play < bet;
         if (pickStatus) {
             if (gamePausedBySticky) pickStatus.innerHTML = `⏸ <span class="highlight">Paused by admin</span>`;
-            else if (insufficient && !picks.length) pickStatus.innerHTML = `💰 በቂ ሂሳብ የሎትም። ከ15 ብር ጀምሮ በቴሌብር ገቢ ያድርጉና ይጫወቱና ያሸንፉ`;
+            else if (insufficient && !picks.length) pickStatus.innerHTML = `💰 በቂ ሂሳብ የሎትም። ከ15 ብር ጀምሮ በቴሌብር ገቢ በማድረግ ይመድቡ... ይጫወቱ...ያሸንፉ...ወዲያውኑ የሸለሙ!`;
             else if (insufficient) pickStatus.innerHTML = `💰 በቂ የመጫወቻ  ሂሳብ የሎትም: <span class="highlight">${picks.join(', ')}</span> (${picks.length}/${MAX_PICKS_PER_ROUND})`;
             else if (picks.length) pickStatus.innerHTML = `🎯 አሁን የያዙት ቁጥር: <span class="highlight">${picks.join(', ')}</span> (${picks.length}/${MAX_PICKS_PER_ROUND})`;
             else pickStatus.innerHTML = `እስከ <span class="highlight">5</span> ቁጥሮች ይያዙ`;
