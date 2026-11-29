@@ -1587,6 +1587,36 @@
         }
 
 </style>
+
+        /* Final override: insufficient-balance buttons stay visually identical
+           to normal available number buttons, while the disabled attribute
+           continues to prevent selection. */
+        #gameScreen .num-btn.no-funds,
+        #gameScreen .num-btn.no-funds:disabled {
+            opacity: 1 !important;
+            filter: none !important;
+            -webkit-filter: none !important;
+            background:
+                linear-gradient(145deg, #18a85b 0%, #087a43 48%, #034b32 100%) padding-box,
+                linear-gradient(135deg, #b8ffd0 0%, #37f58a 25%, #00bd61 58%, #8affb6 82%, #087c48 100%) border-box !important;
+            background-origin: padding-box, border-box !important;
+            background-clip: padding-box, border-box !important;
+            border: 2px solid transparent !important;
+            color: #f1fff6 !important;
+            -webkit-text-fill-color: #f1fff6 !important;
+            box-shadow:
+                0 3px 0 #023b29,
+                0 0 8px rgba(0, 255, 112, .26),
+                0 0 15px rgba(0, 210, 100, .16),
+                inset 0 1px 0 rgba(255,255,255,.28),
+                inset 0 -5px 9px rgba(0, 25, 15, .18) !important;
+            text-shadow: 0 1px 2px rgba(0,0,0,.38) !important;
+            -webkit-appearance: none !important;
+            appearance: none !important;
+            cursor: not-allowed !important;
+            pointer-events: none !important;
+        }
+
 </head>
 <body>
     <audio id="winnerAnnouncementAudio" preload="auto" playsinline src="data:audio/mpeg;base64,PASTE_YOUR_ORIGINAL_WINNER_AUDIO_BASE64_HERE"></audio>
