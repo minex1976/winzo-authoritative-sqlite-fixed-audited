@@ -97,8 +97,15 @@
         .num-btn { background: #6a3a9a; border: 2px solid rgba(240, 230, 255, 0.9); border-radius: 8px; padding: 0; font-weight: 800; font-size: 0.9rem; color: #f0e6ff; cursor: pointer; text-align: center; aspect-ratio: 1 / 1; display: flex; align-items: center; justify-content: center; user-select: none; }
         .num-btn.selected { background: linear-gradient(135deg, #f5c542, #e8a020) !important; color: #1a0a2e !important; border-color: #ffcc44 !important; transform: scale(1.06) !important; }
         .num-btn.taken { background: red; color: yellow; cursor: not-allowed; }
-        .num-btn:disabled { opacity: 100; pointer-events: none; cursor: not-allowed; }
-        .num-btn.no-funds { opacity: 0.4 !important; }
+        .num-btn:disabled { opacity: 1 !important; pointer-events: none; cursor: not-allowed; -webkit-appearance: none; appearance: none; }
+        /* Keep insufficient-balance buttons in their normal purple design.
+           They remain disabled for safety, but no longer fade or turn gray. */
+        .num-btn.no-funds { opacity: 1 !important; }
+        .num-btn:disabled:not(.taken):not(.selected):not(.loading) {
+            background: #6a3a9a !important;
+            color: #f0e6ff !important;
+            border-color: rgba(240, 230, 255, 0.9) !important;
+        }
         .num-btn.loading { background: #3a2a4a; color: #5a4a6a; animation: shimmer 1.2s ease-in-out infinite; }
         @keyframes shimmer { 0%, 100% { opacity: 0.4; } 50% { opacity: 0.8; } }
         .footer { color: #7a6a9a; text-align: center; font-size: 0.4rem; margin-top: auto; border-top: 1px solid rgba(120, 80, 200, 0.08); padding-top: 2px; flex-shrink: 0; user-select: none; -webkit-tap-highlight-color: transparent; }
