@@ -97,15 +97,8 @@
         .num-btn { background: #6a3a9a; border: 2px solid rgba(240, 230, 255, 0.9); border-radius: 8px; padding: 0; font-weight: 800; font-size: 0.9rem; color: #f0e6ff; cursor: pointer; text-align: center; aspect-ratio: 1 / 1; display: flex; align-items: center; justify-content: center; user-select: none; }
         .num-btn.selected { background: linear-gradient(135deg, #f5c542, #e8a020) !important; color: #1a0a2e !important; border-color: #ffcc44 !important; transform: scale(1.06) !important; }
         .num-btn.taken { background: red; color: yellow; cursor: not-allowed; }
-        .num-btn:disabled { opacity: 1 !important; pointer-events: none; cursor: not-allowed; -webkit-appearance: none; appearance: none; }
-        /* Keep insufficient-balance buttons in their normal purple design.
-           They remain disabled for safety, but no longer fade or turn gray. */
-        .num-btn.no-funds { opacity: 1 !important; }
-        .num-btn:disabled:not(.taken):not(.selected):not(.loading) {
-            background: #6a3a9a !important;
-            color: #f0e6ff !important;
-            border-color: rgba(240, 230, 255, 0.9) !important;
-        }
+        .num-btn:disabled { opacity: 1 !important; pointer-events: none !important; cursor: not-allowed; -webkit-appearance: none; appearance: none; }
+        .num-btn.no-funds { opacity: 1 !important; filter: none !important; -webkit-filter: none !important; }
         .num-btn.loading { background: #3a2a4a; color: #5a4a6a; animation: shimmer 1.2s ease-in-out infinite; }
         @keyframes shimmer { 0%, 100% { opacity: 0.4; } 50% { opacity: 0.8; } }
         .footer { color: #7a6a9a; text-align: center; font-size: 0.4rem; margin-top: auto; border-top: 1px solid rgba(120, 80, 200, 0.08); padding-top: 2px; flex-shrink: 0; user-select: none; -webkit-tap-highlight-color: transparent; }
@@ -991,7 +984,16 @@
             color: #fff7f8 !important;
             box-shadow: 0 2px 0 #7d1b38, 0 0 10px rgba(255,75,105,.22) !important;
         }
-        #gameScreen .num-btn.no-funds { filter: saturate(.45); opacity: .42 !important; }
+        #gameScreen .num-btn.no-funds,
+        #gameScreen .num-btn.no-funds:disabled {
+            opacity: 1 !important;
+            filter: none !important;
+            -webkit-filter: none !important;
+            -webkit-appearance: none !important;
+            appearance: none !important;
+            pointer-events: none !important;
+            cursor: not-allowed !important;
+        }
         #gameScreen .num-btn.loading {
             background: linear-gradient(110deg, #183650, #2a5870, #183650) !important;
             border-color: rgba(107,181,202,.4) !important;
@@ -1587,36 +1589,6 @@
         }
 
 </style>
-
-        /* Final override: insufficient-balance buttons stay visually identical
-           to normal available number buttons, while the disabled attribute
-           continues to prevent selection. */
-        #gameScreen .num-btn.no-funds,
-        #gameScreen .num-btn.no-funds:disabled {
-            opacity: 1 !important;
-            filter: none !important;
-            -webkit-filter: none !important;
-            background:
-                linear-gradient(145deg, #18a85b 0%, #087a43 48%, #034b32 100%) padding-box,
-                linear-gradient(135deg, #b8ffd0 0%, #37f58a 25%, #00bd61 58%, #8affb6 82%, #087c48 100%) border-box !important;
-            background-origin: padding-box, border-box !important;
-            background-clip: padding-box, border-box !important;
-            border: 2px solid transparent !important;
-            color: #f1fff6 !important;
-            -webkit-text-fill-color: #f1fff6 !important;
-            box-shadow:
-                0 3px 0 #023b29,
-                0 0 8px rgba(0, 255, 112, .26),
-                0 0 15px rgba(0, 210, 100, .16),
-                inset 0 1px 0 rgba(255,255,255,.28),
-                inset 0 -5px 9px rgba(0, 25, 15, .18) !important;
-            text-shadow: 0 1px 2px rgba(0,0,0,.38) !important;
-            -webkit-appearance: none !important;
-            appearance: none !important;
-            cursor: not-allowed !important;
-            pointer-events: none !important;
-        }
-
 </head>
 <body>
     <audio id="winnerAnnouncementAudio" preload="auto" playsinline src="data:audio/mpeg;base64,PASTE_YOUR_ORIGINAL_WINNER_AUDIO_BASE64_HERE"></audio>
