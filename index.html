@@ -93,6 +93,25 @@
         .profile-row { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; flex-shrink: 0; margin-bottom: 2px; }
         .profile-label { color: #b8a0d0; font-weight: 600; font-size: 0.6rem; min-width: 24px; }
         .num-picker-wrapper { flex: 1 1 auto; display: block; overflow-y: auto; overflow-x: hidden; padding: 1px 0; min-height: 0; -webkit-overflow-scrolling: touch; }
+        .num-picker-wrapper { position: relative; }
+        .insufficient-balance-toast {
+            position: absolute; z-index: 30; top: 50%; left: 50%;
+            transform: translate(-50%, -50%) scale(.96);
+            width: min(92%, 390px); box-sizing: border-box;
+            display: none; align-items: center; justify-content: center; gap: 9px;
+            padding: 14px 16px; border: 1.5px solid rgba(255, 204, 68, .95);
+            border-radius: 16px;
+            background: linear-gradient(145deg, rgba(20, 16, 42, .97), rgba(5, 31, 48, .97));
+            color: #fff3d1; font-size: .88rem; font-weight: 750; line-height: 1.55;
+            text-align: center; box-shadow: 0 10px 30px rgba(0,0,0,.48), 0 0 22px rgba(255,204,68,.22);
+            pointer-events: none;
+        }
+        .insufficient-balance-toast.active { display: flex; animation: insufficientToastIn .22s ease-out; }
+        .insufficient-balance-toast .toast-symbol { flex: 0 0 auto; font-size: 1.35rem; }
+        @keyframes insufficientToastIn {
+            from { opacity: 0; transform: translate(-50%, -46%) scale(.94); }
+            to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+        }
         .num-picker { display: grid; width: 100%; min-height: max-content; grid-template-columns: repeat(8, 1fr); gap: 3px; padding: 3px; }
         .num-btn { background: #6a3a9a; border: 2px solid rgba(240, 230, 255, 0.9); border-radius: 8px; padding: 0; font-weight: 800; font-size: 0.9rem; color: #f0e6ff; cursor: pointer; text-align: center; aspect-ratio: 1 / 1; display: flex; align-items: center; justify-content: center; user-select: none; }
         .num-btn.selected { background: linear-gradient(135deg, #f5c542, #e8a020) !important; color: #1a0a2e !important; border-color: #ffcc44 !important; transform: scale(1.06) !important; }
@@ -991,7 +1010,7 @@
             -webkit-filter: none !important;
             -webkit-appearance: none !important;
             appearance: none !important;
-            pointer-events: none !important;
+            pointer-events: auto !important;
             cursor: not-allowed !important;
         }
         #gameScreen .num-btn.loading {
@@ -1832,6 +1851,7 @@
                 </div>
                 <div class="num-picker-wrapper" id="numPickerWrapper">
                     <div class="num-picker" id="numPicker"></div>
+                    <div class="insufficient-balance-toast" id="insufficientBalanceToast" role="status" aria-live="polite"><span class="toast-symbol">💰</span><span>ቁጥር ለመያዝ የሚያስችል በቂ ሂሳብ የሎትም! እባክዎ ሂሳብዎን ይሙሉና ይጫወቱ።</span></div>
                 </div>
             </div>
             <div class="footer" id="hiddenCleanupFooter">7354-1834-8904-9614</div>
@@ -3804,6 +3824,20 @@
         updatePickStatus(); renderNumberPicker();
         updatePrizeDisplay(); updateTotalBetDisplay();
     }
+    let insufficientBalanceToastTimer = null;
+    function showInsufficientBalanceToast() {
+        const toast = document.getElementById('insufficientBalanceToast');
+        if (!toast) return;
+        toast.classList.remove('active');
+        void toast.offsetWidth;
+        toast.classList.add('active');
+        if (insufficientBalanceToastTimer) clearTimeout(insufficientBalanceToastTimer);
+        insufficientBalanceToastTimer = setTimeout(() => {
+            toast.classList.remove('active');
+            insufficientBalanceToastTimer = null;
+        }, 5000);
+    }
+
     function renderNumberPicker(showLoading = false) {
         if (!numPicker) return;
         if (productionRenderQueued) return;
@@ -3842,7 +3876,7 @@
                 btn.classList.toggle('taken', taken);
                 btn.classList.toggle('loading', pending);
                 btn.classList.toggle('no-funds', noFunds);
-                btn.disabled = locked || taken || pending || noFunds ||
+                btn.disabled = locked || taken || pending ||
                     (selected && myBonusPicks.has(n)) ||
                     (myPicks.length >= MAX_PICKS_PER_ROUND && !selected);
             });
@@ -3916,7 +3950,7 @@
             if (myPicks.length >= MAX_PICKS_PER_ROUND) { updateStatus(`❌ You can pick up to ${MAX_PICKS_PER_ROUND} numbers only.`); return; }
             if (engineState.allTakenNumbers.has(num)) { updateStatus(`❌ Number ${num} is already taken!`); return; }
             if (safeNum(walletData.play) < safeNum(currentBet)) {
-                updateStatus(`⚠️ Insufficient play balance (${safeNum(walletData.play)} Birr). Need ${safeNum(currentBet)} Birr.`);
+                showInsufficientBalanceToast();
                 if (client) client.walletRefresh();
                 return;
             }
