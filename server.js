@@ -1086,12 +1086,21 @@ async function detectMultiAccount(username, ipOrHash = null, fingerprint = null)
 // ============================================================================
 // USER MANAGEMENT  (ENHANCED: signal recording on IP/FP change)
 // ============================================================================
+function referralLogCode(value) {
+  const code = safeUid(value);
+  // Only log referral-shaped identifiers, never arbitrary client payloads.
+  return /^(?:ref_)?tg_\\d{1,20}$/.test(code) ? code : (code ? '[nonstandard-code]' : '[missing]');
+}
+
 async function resolveReferralUid(referralCode, newUserUid) {
   const suppliedCode = safeUid(referralCode);
   const newUid = safeUid(newUserUid);
   // Accept both ref_tg_<id> and tg_<id>, resolving them to the same UID.
   const code = suppliedCode ? suppliedCode.replace(/^ref_(tg_\d{1,20})$/, '$1') : '';
-  if (!code || !newUid || code === newUid) return null;
+  if (!code || !newUid || code === newUid) {
+    console.log(`[REFERRAL] resolve skipped newUser=${newUid || '[missing]'} code=${referralLogCode(referralCode)} reason=${!code ? 'invalid-or-missing' : (!newUid ? 'missing-new-user' : 'self-referral')}`);
+    return null;
+  }
   // Telegram referral links use stable numeric Telegram IDs (tg_<id>), not
   // mutable @usernames. Resolve legacy IDs to the account's canonical UID.
   let result = null;
@@ -1111,7 +1120,9 @@ async function resolveReferralUid(referralCode, newUserUid) {
     result = r.rows[0]?.username || null;
   }
   result = result ? safeUid(result) : null;
-  return result && result !== newUid ? result : null;
+  const resolved = result && result !== newUid ? result : null;
+  console.log(`[REFERRAL] resolve newUser=${newUid} code=${referralLogCode(referralCode)} result=${resolved || '[not-found]'}`);
+  return resolved;
 }
 
 async function ensureUser(username, referredBy = null, bot = false, extra = {}) {
@@ -1146,11 +1157,15 @@ async function ensureUser(username, referredBy = null, bot = false, extra = {}) 
       }
       if (resolvedReferrer) {
         // Conditional update protects against concurrent signup attempts.
-        await client.query(
+        const referralUpdate = await client.query(
           `UPDATE users SET referred_by = $2, updated_at = $3
-           WHERE username = $1 AND (referred_by IS NULL OR BTRIM(referred_by) = '')`,
+           WHERE username = $1 AND (referred_by IS NULL OR BTRIM(referred_by) = '')
+           RETURNING referred_by`,
           [clean, resolvedReferrer, now()]
         );
+        console.log(`[REFERRAL] existing-user assignment user=${clean} referrer=${referralUpdate.rows[0]?.referred_by || '[not-assigned]'}`);
+      } else if (referredBy) {
+        console.log(`[REFERRAL] existing-user not-assigned user=${clean} supplied=${referralLogCode(referredBy)} existing=${current.referred_by || '[none]'}`);
       }
       if (extra.last_ip || extra.device_fingerprint) {
         signalPayload = { ip: extra.last_ip || null, fingerprint: extra.device_fingerprint || null };
@@ -1177,6 +1192,8 @@ async function ensureUser(username, referredBy = null, bot = false, extra = {}) 
       INSERT INTO users (username, display_name, telegram_id, telegram_username, main_wallet, play_wallet, signup_bonus_remaining, signup_bonus_original, signup_bonus_expires_at, withdrawal_hold_until, withdrawal_hold_reason, pending_withdrawal, referral_earnings, wallet_updated_at, referred_by, last_ip_hash, device_fingerprint, created_at, updated_at)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
     `, Object.values(newUser));
+    const referralSaved = await client.query('SELECT referred_by FROM users WHERE username = $1', [clean]);
+    console.log(`[REFERRAL] new-user saved user=${clean} referred_by=${referralSaved.rows[0]?.referred_by || '[none]'}`);
     if (extra.last_ip || extra.device_fingerprint) {
       signalPayload = {
         ip: extra.last_ip || null,
@@ -1201,6 +1218,7 @@ async function resolveTelegramUser(user, referredBy = null, ctx = {}) {
   const telegramUsername = safeUser(user.username || '');
   const displayName = [user.first_name, user.last_name].filter(Boolean).join(' ').trim() || telegramUsername || `tg_${telegramId}`;
   const canonicalUid = `tg_${telegramId}`;
+  console.log(`[REFERRAL] identity-start telegramUid=${canonicalUid} supplied=${referralLogCode(referredBy)}`);
   const ip = ctx.ip || null;
   const fingerprint = ctx.fingerprint || null;
   const client = await pool.connect();
@@ -3100,6 +3118,7 @@ async function handle(ws, m) {
       return;
     }
     const telegramUser = verification.user;
+    console.log(`[REFERRAL] auth-received telegramUid=${telegramUser?.id ? `tg_${Number(telegramUser.id)}` : '[missing]'} mode=${m.authMode || '[missing]'} ref=${referralLogCode(m.ref)}`);
     if (!['login', 'signup'].includes(m.authMode)) {
       send(ws, { type: 'error', message: 'auth-failed', reason: 'invalid-auth-mode' });
       try { ws.close(4003, 'invalid-auth-mode'); } catch {}
@@ -3160,6 +3179,8 @@ async function handle(ws, m) {
       last_ip: clientIp,
       device_fingerprint: m.deviceFingerprint || null,
     });
+    const referralCheck = await pool.query('SELECT referred_by FROM users WHERE username = $1', [uid]);
+    console.log(`[REFERRAL] auth-finished user=${uid} mode=${m.authMode} referred_by=${referralCheck.rows[0]?.referred_by || '[none]'}`);
     if (m.authMode === 'signup') {
       await pool.query(`UPDATE users SET phone_number = (SELECT phone_number FROM telegram_contacts WHERE telegram_id = $1), updated_at = $2 WHERE username = $3`, [Number(telegramUser.id), now(), uid]);
     }
