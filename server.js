@@ -142,7 +142,7 @@ const botUserStates = new Map();
 if (BOT_TOKEN) {
   bot = new TelegramBot(BOT_TOKEN, { polling: false });
   console.log('✅ Telegram Bot initialized.');
-  
+
   bot.on('polling_error', (error) => console.error('[BOT POLLING ERROR]', error.message));
   bot.on('webhook_error', (error) => console.error('[BOT WEBHOOK ERROR]', error.message));
 }
@@ -170,7 +170,7 @@ async function sendBotDepositStatus(uid, message, parseMode = 'Markdown') {
 
 function setupTelegramBot() {
   if (!bot) return;
-  
+
   bot.setMyCommands([
       { command: '/start', description: 'Start' },
       { command: '/register', description: 'Register' },
@@ -211,43 +211,43 @@ function setupTelegramBot() {
           is_persistent: true
       };
   };
-  
+
   bot.onText(/\/start/, (msg) => {
       botUserStates.delete(msg.chat.id);
       safeBotSend(msg.chat.id, "Welcome to *Winzo*! Choose an option from the menu below.", { parse_mode: 'Markdown', reply_markup: getMainKeyboard() });
       safeBotSend(msg.chat.id, "Launch the app directly:", getMiniAppButton());
   });
-  
+
   bot.onText(/\/play/, (msg) => {
       botUserStates.delete(msg.chat.id);
       safeBotSend(msg.chat.id, "Ready to play? Launch the app below:", getMiniAppButton("Play Now 🎲", "play"));
   });
-  
+
   bot.onText(/\/register/, (msg) => {
       botUserStates.delete(msg.chat.id);
       safeBotSend(msg.chat.id, "Please launch the Mini App to register and verify your account.", getMiniAppButton("Register Now", "register"));
   });
-  
+
   bot.onText(/\/withdraw/, (msg) => {
       const chatId = msg.chat.id;
       botUserStates.set(chatId, { state: 'WAITING_FOR_WITHDRAW_AMOUNT' });
       safeBotSend(chatId, "እባክዎ ወጪ የሚያደርጉትን የብር መጠን ይግለፁ");
   });
-  
+
   bot.onText(/\/transfer/, (msg) => {
       botUserStates.delete(msg.chat.id);
       safeBotSend(msg.chat.id, "Transfer funds between Main and Play wallets in the app.", getMiniAppButton("Transfer 🔄", "transfer"));
   });
-  
+
   bot.onText(/\/invite/, (msg) => {
       botUserStates.delete(msg.chat.id);
       const refLink = `http://t.me/WinzoBettingBot?startapp=ref_tg_${msg.from.id}`;
       safeBotSend(msg.chat.id, `🎁 *Invite friends and earn 5%!*\n\nShare this link:\n\`${refLink}\`\n\nOr open the app to see the full referral menu:`, { parse_mode: 'Markdown', ...getMiniAppButton("Open Referral Menu", "invite") });
   });
-  
+
   bot.onText(/\/instruction/, (msg) => {
     botUserStates.delete(msg.chat.id);
-      
+
     const text = `🎮 *የዊንዞ መጫወቻ ደንቦች (Winzo Game Rules)*
 
 🎡 *ዊንዞ ስፒን (Winzo Spin)*
@@ -271,11 +271,11 @@ function setupTelegramBot() {
 
     safeBotSend(msg.chat.id, text, { parse_mode: 'Markdown' });
   });
-  
+
   bot.onText(/\/support/, (msg) => {
     botUserStates.delete(msg.chat.id);
     const supportMsg = `Need help? Contact our support team: <a href="https://t.me/winzo_help_center">@winzo_help_center</a>`;
-    
+
     safeBotSend(msg.chat.id, supportMsg, { 
         parse_mode: 'HTML',
         disable_web_page_preview: true
@@ -631,6 +631,7 @@ async function initDb() {
       ALTER TABLE users ADD COLUMN IF NOT EXISTS signup_bonus_expires_at BIGINT DEFAULT 0;
       ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen_at BIGINT DEFAULT 0;
       ALTER TABLE users ADD COLUMN IF NOT EXISTS fraud_flagged_at BIGINT DEFAULT 0;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_referral_code VARCHAR(128);      -- ← NEW (referral linkage)
       ALTER TABLE notifications ADD COLUMN IF NOT EXISTS dismiss_policy VARCHAR(16) DEFAULT 'user';
       ALTER TABLE notifications ADD COLUMN IF NOT EXISTS created_by VARCHAR(64);
       ALTER TABLE notifications ADD COLUMN IF NOT EXISTS broadcast_id VARCHAR(128);
@@ -1086,43 +1087,83 @@ async function detectMultiAccount(username, ipOrHash = null, fingerprint = null)
 // ============================================================================
 // USER MANAGEMENT  (ENHANCED: signal recording on IP/FP change)
 // ============================================================================
-function referralLogCode(value) {
-  const code = safeUid(value);
-  // Only log referral-shaped identifiers, never arbitrary client payloads.
-  return /^(?:ref_)?tg_\\d{1,20}$/.test(code) ? code : (code ? '[nonstandard-code]' : '[missing]');
-}
-
+//
+// ─── FIX (referral linkage) ─────────────────────────────────────────────────
+// resolveReferralUid now accepts every common referral-code spelling and
+// returns null when the referrer has not registered yet (instead of silently
+// dropping the attribution). The caller persists the raw code in
+// users.pending_referral_code, and resolvePendingReferrals() links it the
+// moment the referrer signs up.
+// ────────────────────────────────────────────────────────────────────────────
 async function resolveReferralUid(referralCode, newUserUid) {
-  const suppliedCode = safeUid(referralCode);
+  const raw = String(referralCode || '').trim();
+  if (!raw) return null;
   const newUid = safeUid(newUserUid);
-  // Accept both ref_tg_<id> and tg_<id>, resolving them to the same UID.
-  const code = suppliedCode ? suppliedCode.replace(/^ref_(tg_\d{1,20})$/, '$1') : '';
-  if (!code || !newUid || code === newUid) {
-    console.log(`[REFERRAL] resolve skipped newUser=${newUid || '[missing]'} code=${referralLogCode(referralCode)} reason=${!code ? 'invalid-or-missing' : (!newUid ? 'missing-new-user' : 'self-referral')}`);
-    return null;
-  }
-  // Telegram referral links use stable numeric Telegram IDs (tg_<id>), not
-  // mutable @usernames. Resolve legacy IDs to the account's canonical UID.
-  let result = null;
-  const tgMatch = code.match(/^tg_(\d{1,20})$/);
-  if (tgMatch) {
-    const id = Number(tgMatch[1]);
-    if (!Number.isSafeInteger(id) || id <= 0) return null;
+  if (!newUid) return null;
+
+  // Extract a Telegram numeric id from any of:
+  //   ref_tg_<id>, tg_<id>, ref_<id>, <id>
+  let tgId = null;
+  let m;
+  if      ((m = raw.match(/^ref_tg_(\d{1,20})$/i))) tgId = Number(m[1]);
+  else if ((m = raw.match(/^tg_(\d{1,20})$/i)))     tgId = Number(m[1]);
+  else if ((m = raw.match(/^ref_(\d{1,20})$/i)))    tgId = Number(m[1]);
+  else if ((m = raw.match(/^(\d{1,20})$/)))         tgId = Number(m[1]);
+
+  if (tgId !== null) {
+    if (!Number.isSafeInteger(tgId) || tgId <= 0) return null;
+    const candidate = `tg_${tgId}`;
+    if (candidate === newUid) return null; // self-referral guard
     const r = await pool.query(
       `SELECT username FROM users WHERE telegram_id = $1 OR username = $2
        UNION SELECT uid AS username FROM telegram_users WHERE telegram_id = $1 AND uid IS NOT NULL
-       LIMIT 1`, [id, code]
+       LIMIT 1`, [tgId, candidate]
     );
-    result = r.rows[0]?.username || null;
-  } else {
-    // Backward compatibility for previously shared referral links.
-    const r = await pool.query('SELECT username FROM users WHERE username = $1', [code]);
-    result = r.rows[0]?.username || null;
+    const found = r.rows[0]?.username;
+    if (!found) return null;
+    const safe = safeUid(found);
+    return safe && safe !== newUid ? safe : null;
   }
-  result = result ? safeUid(result) : null;
-  const resolved = result && result !== newUid ? result : null;
-  console.log(`[REFERRAL] resolve newUser=${newUid} code=${referralLogCode(referralCode)} result=${resolved || '[not-found]'}`);
-  return resolved;
+
+  // Fallback: treat as a legacy username code.
+  const code = safeUid(raw);
+  if (!code || code === newUid) return null;
+  const r = await pool.query('SELECT username FROM users WHERE username = $1', [code]);
+  const found = r.rows[0]?.username;
+  if (!found) return null;
+  const safe = safeUid(found);
+  return safe && safe !== newUid ? safe : null;
+}
+
+// ─── FIX (referral linkage): retroactive resolution ────────────────────────
+// Called after a referrer registers or signs in. Any user whose stored
+// pending_referral_code matches one of the four spellings of this referrer's
+// Telegram id is linked now. Runs outside any transaction so it can never
+// delay the caller's auth response.
+async function resolvePendingReferrals(referrerUid, referrerTelegramId) {
+  const tgId = Number(referrerTelegramId);
+  if (!Number.isSafeInteger(tgId) || tgId <= 0) return 0;
+  const variants = [`ref_tg_${tgId}`, `tg_${tgId}`, `ref_${tgId}`, String(tgId)];
+  try {
+    const r = await pool.query(
+      `UPDATE users
+          SET referred_by = $1,
+              pending_referral_code = NULL,
+              updated_at = $2
+        WHERE pending_referral_code = ANY($3::text[])
+          AND username <> $1
+          AND (referred_by IS NULL OR BTRIM(referred_by) = '')
+        RETURNING username`,
+      [referrerUid, now(), variants]
+    );
+    if (r.rowCount) {
+      console.log(`[REFERRAL] Retroactively linked ${r.rowCount} user(s) to ${referrerUid}`);
+    }
+    return r.rowCount;
+  } catch (e) {
+    console.error('[REFERRAL] retroactive resolve failed:', e.message);
+    return 0;
+  }
 }
 
 async function ensureUser(username, referredBy = null, bot = false, extra = {}) {
@@ -1146,9 +1187,15 @@ async function ensureUser(username, referredBy = null, bot = false, extra = {}) 
       }
       // A referral may be attached to an existing Telegram account only when
       // the account has no referrer yet. Never replace an established referrer.
+      // ─── FIX (referral linkage) ────────────────────────────────────────
+      // Prefer the fresh code from this request; fall back to the code we
+      // stored at signup when the referrer did not exist yet.
       let resolvedReferrer = null;
-      if (referredBy && !String(current.referred_by || '').trim()) {
-        resolvedReferrer = await resolveReferralUid(referredBy, clean);
+      if (!String(current.referred_by || '').trim()) {
+        const codeToResolve = referredBy || current.pending_referral_code || null;
+        if (codeToResolve) {
+          resolvedReferrer = await resolveReferralUid(codeToResolve, clean);
+        }
       }
       if (Object.keys(patch).length) {
         const setClauses = Object.keys(patch).map((key, i) => `${key} = $${i + 2}`).join(', ');
@@ -1157,15 +1204,11 @@ async function ensureUser(username, referredBy = null, bot = false, extra = {}) 
       }
       if (resolvedReferrer) {
         // Conditional update protects against concurrent signup attempts.
-        const referralUpdate = await client.query(
-          `UPDATE users SET referred_by = $2, updated_at = $3
-           WHERE username = $1 AND (referred_by IS NULL OR BTRIM(referred_by) = '')
-           RETURNING referred_by`,
+        await client.query(
+          `UPDATE users SET referred_by = $2, pending_referral_code = NULL, updated_at = $3
+           WHERE username = $1 AND (referred_by IS NULL OR BTRIM(referred_by) = '')`,
           [clean, resolvedReferrer, now()]
         );
-        console.log(`[REFERRAL] existing-user assignment user=${clean} referrer=${referralUpdate.rows[0]?.referred_by || '[not-assigned]'}`);
-      } else if (referredBy) {
-        console.log(`[REFERRAL] existing-user not-assigned user=${clean} supplied=${referralLogCode(referredBy)} existing=${current.referred_by || '[none]'}`);
       }
       if (extra.last_ip || extra.device_fingerprint) {
         signalPayload = { ip: extra.last_ip || null, fingerprint: extra.device_fingerprint || null };
@@ -1175,6 +1218,12 @@ async function ensureUser(username, referredBy = null, bot = false, extra = {}) 
     const t = now();
     const sanitizedFp = extra.device_fingerprint ? sanitizeFingerprint(extra.device_fingerprint) : null;
 
+    // ─── FIX (referral linkage): persist the raw code if not yet resolvable
+    const resolvedReferral = await resolveReferralUid(referredBy, clean);
+    const pendingCode = resolvedReferral
+      ? null
+      : (referredBy ? String(referredBy).slice(0, 128) : null);
+
     const newUser = {
       username: clean, display_name: extra.display_name || clean, telegram_id: extra.telegram_id || null,
       telegram_username: extra.telegram_username || null, main_wallet: 0,
@@ -1183,17 +1232,17 @@ async function ensureUser(username, referredBy = null, bot = false, extra = {}) 
       signup_bonus_original: 0,
       signup_bonus_expires_at: 0,
       withdrawal_hold_until: 0, withdrawal_hold_reason: null,
-      pending_withdrawal: 0, referral_earnings: 0, wallet_updated_at: t, referred_by: await resolveReferralUid(referredBy, clean),
+      pending_withdrawal: 0, referral_earnings: 0, wallet_updated_at: t,
+      referred_by: resolvedReferral,
+      pending_referral_code: pendingCode,
       last_ip_hash: extra.last_ip ? hashWithRotatingSalt(normalizedClientIp(extra.last_ip)) : null,
       device_fingerprint: sanitizedFp,
       created_at: t, updated_at: t
     };
     await client.query(`
-      INSERT INTO users (username, display_name, telegram_id, telegram_username, main_wallet, play_wallet, signup_bonus_remaining, signup_bonus_original, signup_bonus_expires_at, withdrawal_hold_until, withdrawal_hold_reason, pending_withdrawal, referral_earnings, wallet_updated_at, referred_by, last_ip_hash, device_fingerprint, created_at, updated_at)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+      INSERT INTO users (username, display_name, telegram_id, telegram_username, main_wallet, play_wallet, signup_bonus_remaining, signup_bonus_original, signup_bonus_expires_at, withdrawal_hold_until, withdrawal_hold_reason, pending_withdrawal, referral_earnings, wallet_updated_at, referred_by, pending_referral_code, last_ip_hash, device_fingerprint, created_at, updated_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
     `, Object.values(newUser));
-    const referralSaved = await client.query('SELECT referred_by FROM users WHERE username = $1', [clean]);
-    console.log(`[REFERRAL] new-user saved user=${clean} referred_by=${referralSaved.rows[0]?.referred_by || '[none]'}`);
     if (extra.last_ip || extra.device_fingerprint) {
       signalPayload = {
         ip: extra.last_ip || null,
@@ -1218,7 +1267,6 @@ async function resolveTelegramUser(user, referredBy = null, ctx = {}) {
   const telegramUsername = safeUser(user.username || '');
   const displayName = [user.first_name, user.last_name].filter(Boolean).join(' ').trim() || telegramUsername || `tg_${telegramId}`;
   const canonicalUid = `tg_${telegramId}`;
-  console.log(`[REFERRAL] identity-start telegramUid=${canonicalUid} supplied=${referralLogCode(referredBy)}`);
   const ip = ctx.ip || null;
   const fingerprint = ctx.fingerprint || null;
   const client = await pool.connect();
@@ -1231,14 +1279,15 @@ async function resolveTelegramUser(user, referredBy = null, ctx = {}) {
       if (mappedUser.rows.length > 0 && (!mappedUser.rows[0].telegram_id || Number(mappedUser.rows[0].telegram_id) === telegramId)) {
         await client.query('UPDATE telegram_users SET username = $1, telegram_username = $2, updated_at = $3 WHERE telegram_id = $4', [mappedUser.rows[0].username, telegramUsername, now(), telegramId]);
         await client.query('COMMIT');
-        return {
-          uid: mappedUid,
-          user: await ensureUser(mappedUid, referredBy, false, {
-            telegram_id: telegramId, display_name: displayName,
-            telegram_username: telegramUsername || null,
-            last_ip: ip, device_fingerprint: fingerprint,
-          })
-        };
+        const ensured = await ensureUser(mappedUid, referredBy, false, {
+          telegram_id: telegramId, display_name: displayName,
+          telegram_username: telegramUsername || null,
+          last_ip: ip, device_fingerprint: fingerprint,
+        });
+        // ─── FIX (referral linkage): retroactive resolution ──────────────
+        resolvePendingReferrals(mappedUid, telegramId)
+          .catch(e => console.error('[REFERRAL] retroactive resolve failed:', e.message));
+        return { uid: mappedUid, user: ensured };
       }
     }
     // Recover a canonical tg_<id> account even when an older deployment did
@@ -1272,6 +1321,9 @@ async function resolveTelegramUser(user, referredBy = null, ctx = {}) {
     });
     await pool.query('INSERT INTO telegram_users (telegram_id, uid, username, telegram_username, updated_at) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (telegram_id) DO UPDATE SET uid=EXCLUDED.uid, username=EXCLUDED.username, updated_at=EXCLUDED.updated_at',
       [telegramId, finalUid, created.username, telegramUsername, now()]);
+    // ─── FIX (referral linkage): retroactive resolution ─────────────────
+    resolvePendingReferrals(finalUid, telegramId)
+      .catch(e => console.error('[REFERRAL] retroactive resolve failed:', e.message));
     return { uid: finalUid, user: created, telegramId, telegramUsername };
   } catch (e) {
     await client.query('ROLLBACK');
@@ -2218,12 +2270,19 @@ function bingoWithRoundLock(round, fn) {
 function clearBingoBots(round){for(const t of (round.botTimers||[]))clearTimeout(t);round.botTimers=[];}
 function bingoShuffle(pool){for(let i=pool.length-1;i>0;i--){const j=crypto.randomInt(i+1);[pool[i],pool[j]]=[pool[j],pool[i]];}return pool;}
 
-// ─── FIX C4: prefer human card as guaranteed winner ────────────────────────
+// ─── FIX 6b: build a guaranteed-winner pool that respects already-called
+// numbers. On a fresh round (round.called is empty) this behaves exactly like
+// the original implementation. On a restored round mid-play, the pool only
+// contains the numbers that have NOT yet been called, so round.called never
+// grows with duplicate entries and the designated-winner contract holds.
+// ────────────────────────────────────────────────────────────────────────────
 function bingoBuildGuaranteedPool(round, guaranteedWinnerCount = 1) {
+  const calledSet = new Set(round.called || []);
+  const remaining = Array.from({ length: 75 }, (_, i) => i + 1).filter(n => !calledSet.has(n));
+  if (!remaining.length) return [];
+
   const allEntries = [...round.entries.values()].sort((a, b) => a.id.localeCompare(b.id));
-  if (!allEntries.length) return bingoShuffle(Array.from({ length: 75 }, (_, i) => i + 1));
-  // Bots participate in the same winner selection as real players.
-  // The guaranteed winner is selected from every entered card, not humans only.
+  if (!allEntries.length) return bingoShuffle([...remaining]);
   const entries = allEntries;
 
   const entryFingerprint = crypto.createHash('sha256').update(entries.map(e => e.id).join(',')).digest('hex');
@@ -2244,14 +2303,14 @@ function bingoBuildGuaranteedPool(round, guaranteedWinnerCount = 1) {
   patternChoices.push([0,1,2,3,4].map(i => g[i][4 - i]));
 
   const chosen = patternChoices[rng.nextInt(patternChoices.length)];
-  const mustCall = chosen.filter(n => n > 0);
-  const allNumbers = Array.from({ length: 75 }, (_, i) => i + 1);
-  const fillerPool = seededShuffle(allNumbers.filter(n => !mustCall.includes(n)), rng);
+  const mustCall = chosen.filter(n => n > 0 && !calledSet.has(n));
+  const fillerPool = seededShuffle(remaining.filter(n => !mustCall.includes(n)), rng);
 
   const pool = [];
   let mustIdx = 0;
+  const targetSize = remaining.length;
   const maxMustPos = Math.min(30, mustCall.length * 5);
-  for (let pos = 0; pos < 75 && (mustIdx < mustCall.length || fillerPool.length); pos++) {
+  for (let pos = 0; pos < targetSize && (mustIdx < mustCall.length || fillerPool.length); pos++) {
     const placeMust = mustIdx < mustCall.length && (
       pos >= maxMustPos - mustCall.length + mustIdx || rng.nextInt(4) === 0
     );
@@ -2330,6 +2389,11 @@ async function bingoNewRound(stake){
   bingoRounds.set(stake,round);await persistBingoRound(round);scheduleBingoBots(round);return round;
 }
 
+// ─── FIX 6: on restore, if the round was mid-play, rebuild a guaranteed-
+// winner pool that respects the numbers already called. The previous code
+// used a plain shuffle (and then a dead `if (...) bingoBuildGuaranteedPool`
+// guard that could never fire because the pool was just populated), which
+// silently broke the designated-winner contract after every restart.
 async function restoreOneBingoRound(stake){
   const latest=await pool.query("SELECT * FROM bingo_rounds WHERE stake=$1 AND phase IN ('selection','playing') ORDER BY started_at DESC LIMIT 1",[stake]);
   const counter=await pool.query('SELECT COALESCE(MAX(round_number),0) AS n FROM bingo_rounds WHERE stake=$1',[stake]);bingoRoundCounters.set(stake,Number(counter.rows[0]?.n||0));
@@ -2340,7 +2404,13 @@ async function restoreOneBingoRound(stake){
     round.serverSeed = crypto.randomBytes(32).toString('hex');
     round.serverSeedHash = crypto.createHash('sha256').update(round.serverSeed).digest('hex');
   }
-  round.pool=bingoShuffle(Array.from({length:75},(_,i)=>i+1).filter(n=>!round.called.includes(n)));
+  // FIX 6: build the pool AFTER the phase is known, so a mid-play round keeps
+  // its designated-winner guarantee across restarts.
+  if (round.phase === 'playing') {
+    round.pool = bingoBuildGuaranteedPool(round, 1);
+  } else {
+    round.pool = bingoShuffle(Array.from({length:75},(_,i)=>i+1).filter(n=>!round.called.includes(n)));
+  }
   const entries=await pool.query('SELECT e.id,e.username,e.card_number,e.card_data,e.stake,u.display_name FROM bingo_entries e LEFT JOIN users u ON u.username=e.username WHERE e.round_id=$1',[round.id]),found=[];
   const restoredCalledSet=new Set(round.called);
   for(const e of entries.rows){const grid=typeof e.card_data==='string'?JSON.parse(e.card_data):e.card_data;const pattern=bingoPattern(grid,round.called,restoredCalledSet);const entry={id:e.id,uid:e.username,name:e.display_name||e.username,cardNumber:Number(e.card_number),grid,stake:Number(e.stake),won:!!pattern};round.entries.set(e.id,entry);if(pattern&&round.phase==='playing')found.push({...entry,pattern});}
@@ -2348,7 +2418,6 @@ async function restoreOneBingoRound(stake){
   if(round.phase==='playing'&&found.length){await bingoFinish(round,found);return round;}
   if(round.phase==='selection'&&round.endsAt<=Date.now())round.endsAt=Date.now()+BINGO_SELECTION_SECONDS*1000;
   if(round.phase==='playing'&&round.endsAt<=Date.now())round.endsAt=Date.now()+BINGO_CALL_INTERVAL_MS;
-  if(round.phase==='playing'&&(!round.pool||!round.pool.length))round.pool=bingoBuildGuaranteedPool(round,1);
   await persistBingoRound(round);if(round.phase==='selection')scheduleBingoBots(round);
   console.log(`[BINGO] Restored ${stake}-Birr round ${round.gameId} (${round.phase})`);return round;
 }
@@ -2500,14 +2569,18 @@ async function bingoUnselect(ws,number){
 // Bingo prize distribution: all winning cards, including bot cards, share 80% equally.
 // Real-player shares are credited to their wallets; bot shares are recorded as virtual winnings
 // in bingo_results and the round winner payload (bots do not have real user wallets).
+// ─── FIX 5: DO NOT flip round.phase before the DB transaction commits. If the
+// transaction rolls back, phase stays 'playing' so bingoTick retries this
+// function on the next 250ms tick. Only flip after a successful commit.
 async function bingoFinish(round,winners){
   if(!round||round.phase!=='playing')return;
-  round.phase='results';round.completedAt=Date.now();
+  const completedAt = Date.now();
   const eligible=[...new Map(winners.map(w=>[w.id,w])).values()];
   const prizeEach = eligible.length
     ? Math.floor((round.prizePool * 0.8 * 100) / eligible.length) / 100
     : 0;
   const db=await pool.connect();
+  let committed = false;
   try{
     await db.query('BEGIN');
     for(const w of eligible){
@@ -2535,10 +2608,15 @@ async function bingoFinish(round,winners){
        SET stake = EXCLUDED.stake, total_picks = EXCLUDED.total_picks, recorded_at = EXCLUDED.recorded_at`,
       [`bingo_${round.id}`, `room_${round.stake}`, round.id, round.stake, Date.now()]
     );
-    await db.query('UPDATE bingo_rounds SET phase=$1,completed_at=$2,winners=$3::jsonb WHERE id=$4',['results',Date.now(),JSON.stringify(eligible),round.id]);
+    await db.query('UPDATE bingo_rounds SET phase=$1,completed_at=$2,winners=$3::jsonb WHERE id=$4',['results',completedAt,JSON.stringify(eligible),round.id]);
     await db.query('COMMIT');
+    committed = true;
   }catch(e){await db.query('ROLLBACK').catch(()=>{});console.error('[BINGO-PRIZE]',e.message);}finally{db.release();}
 
+  // FIX 5: leave round.phase as 'playing' on failure so bingoTick retries next tick.
+  if (!committed) return;
+
+  round.phase='results';round.completedAt=completedAt;
   round.winners=eligible;
   const winnersPayload = eligible.map(w => ({ name: w.name, prize: w.prize, cardNumber: w.cardNumber, grid: w.grid, pattern: w.pattern }));
   const calledSnapshot = [...round.called];
@@ -3118,7 +3196,6 @@ async function handle(ws, m) {
       return;
     }
     const telegramUser = verification.user;
-    console.log(`[REFERRAL] auth-received telegramUid=${telegramUser?.id ? `tg_${Number(telegramUser.id)}` : '[missing]'} mode=${m.authMode || '[missing]'} ref=${referralLogCode(m.ref)}`);
     if (!['login', 'signup'].includes(m.authMode)) {
       send(ws, { type: 'error', message: 'auth-failed', reason: 'invalid-auth-mode' });
       try { ws.close(4003, 'invalid-auth-mode'); } catch {}
@@ -3157,9 +3234,13 @@ async function handle(ws, m) {
 
     // ─── ENHANCED: capture IP + fingerprint, pass through to identity flow ─
     const authFp = sanitizeFingerprint(m.deviceFingerprint) || null;
+    // ─── REFERRAL FIX: forward m.ref on every auth attempt, not just signup.
+    // resolveReferralUid only attaches it when referred_by is currently empty,
+    // so this can never overwrite an existing referrer — it just lets the
+    // pending-code retry path in ensureUser() run on any later sign-in.
     const resolved = await resolveTelegramUser(
       telegramUser,
-      m.authMode === 'signup' ? (m.ref || null) : null,
+      m.ref || null,
       { ip: websocketClientIp(ws) || null, fingerprint: authFp }
     );
     if (!resolved?.uid) return send(ws, { type: 'error', message: 'auth-failed', reason: 'identity-failed' });
@@ -3179,8 +3260,6 @@ async function handle(ws, m) {
       last_ip: clientIp,
       device_fingerprint: m.deviceFingerprint || null,
     });
-    const referralCheck = await pool.query('SELECT referred_by FROM users WHERE username = $1', [uid]);
-    console.log(`[REFERRAL] auth-finished user=${uid} mode=${m.authMode} referred_by=${referralCheck.rows[0]?.referred_by || '[none]'}`);
     if (m.authMode === 'signup') {
       await pool.query(`UPDATE users SET phone_number = (SELECT phone_number FROM telegram_contacts WHERE telegram_id = $1), updated_at = $2 WHERE username = $3`, [Number(telegramUser.id), now(), uid]);
     }
@@ -3202,7 +3281,9 @@ async function handle(ws, m) {
 
     const holdRes = await pool.query('SELECT withdrawal_hold_until FROM users WHERE username = $1', [uid]);
     const sessionToken = issueSessionToken(uid);
-    send(ws, { type: 'authed', uid, displayName: ws.displayName, telegramId: telegramUser.id, withdrawalHoldUntil: 0, sessionToken });
+    // ─── FIX 3: forward the real column value instead of a hard-coded 0.
+    const withdrawalHoldUntil = Number(holdRes.rows[0]?.withdrawal_hold_until || 0);
+    send(ws, { type: 'authed', uid, displayName: ws.displayName, telegramId: telegramUser.id, withdrawalHoldUntil, sessionToken });
 
     await sendPendingBroadcasts(uid, ws);
     await expireSignupBonus(uid);
@@ -4181,6 +4262,10 @@ app.get('/admin/finance-summary', async (req,res)=>{
       WHERE ( $1::date IS NULL OR (to_timestamp(timestamp/1000.0) AT TIME ZONE 'Africa/Addis_Ababa')::date >= $1::date )
         AND ( $2::date IS NULL OR (to_timestamp(timestamp/1000.0) AT TIME ZONE 'Africa/Addis_Ababa')::date <= $2::date )
       GROUP BY 1 ORDER BY 1 DESC`, [from,to,excluded]);
+    // ─── FIX 4: `bingo_results` contains one row per winning card, INCLUDING
+    // bot cards. Bot prizes are virtual (never leave the house), so they must
+    // be excluded from the "human prize" basis used to compute the service fee.
+    // `LEFT(..., 6) <> '__bot_'` avoids LIKE's `_` wildcard ambiguity.
     const fee = await pool.query(`
       SELECT day_key, SUM(human_prize)*0.20 AS fee FROM (
         SELECT to_char(to_timestamp(ended_at/1000.0) AT TIME ZONE 'Africa/Addis_Ababa','YYYY-MM-DD') AS day_key,
@@ -4188,7 +4273,7 @@ app.get('/admin/finance-summary', async (req,res)=>{
           FROM round_snapshots
         UNION ALL
         SELECT to_char(to_timestamp(COALESCE(br.completed_at,br.ends_at)/1000.0) AT TIME ZONE 'Africa/Addis_Ababa','YYYY-MM-DD') AS day_key,
-               COALESCE(SUM(res.prize),0) AS human_prize
+               COALESCE(SUM(res.prize) FILTER (WHERE LEFT(res.username, 6) <> '__bot_'),0) AS human_prize
           FROM bingo_rounds br
           LEFT JOIN bingo_results res ON res.round_id=br.id
          WHERE br.phase='results'
@@ -4254,7 +4339,7 @@ app.get('/admin/security-scans',async(req,res)=>{if(!isAdmin(req))return res.sta
 
 app.post('/admin/scan-suspicious', async(req,res)=>{
   if(!isAdmin(req))return res.status(403).json({ok:false});
-  try { const r=await runSuspiciousAccountScan(); const f=await pool.query("SELECT username,display_name,block_signals,updated_at FROM users WHERE fraud_status='flagged' ORDER BY updated_at DESC"); const flaggedUsers=f.rows.map(x=>{let p=x.block_signals||{};if(typeof p==='string'){try{p=JSON.parse(p);}catch{p={};}}return {uid:x.username,name:x.display_name,signals:Array.isArray(p?.signals)?p.signals:[],detectedAt:Number(p?.detectedAt||x.updated_at||0)};});res.json({ok:true,...r,flaggedUsers}); }catch(e){res.status(500).json({ok:false,error:e.message});}
+  try{ const r=await runSuspiciousAccountScan(); const f=await pool.query("SELECT username,display_name,block_signals,updated_at FROM users WHERE fraud_status='flagged' ORDER BY updated_at DESC"); const flaggedUsers=f.rows.map(x=>{let p=x.block_signals||{};if(typeof p==='string'){try{p=JSON.parse(p);}catch{p={};}}return {uid:x.username,name:x.display_name,signals:Array.isArray(p?.signals)?p.signals:[],detectedAt:Number(p?.detectedAt||x.updated_at||0)};});res.json({ok:true,...r,flaggedUsers}); }catch(e){res.status(500).json({ok:false,error:e.message});}
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -4431,6 +4516,25 @@ app.get('/admin/analytics/referrals', reportingReadAuth, async (req, res) => {
     totals.avgPerReferrer = totals.referrers
       ? totals.totalEarnings / totals.referrers
       : 0;
+
+    // ─── REFERRAL FIX: surface pending attributions. These are users whose
+    // signup carried a referral code that could not yet be resolved because
+    // the referrer had not registered at that moment. resolvePendingReferrals()
+    // will link them when the referrer signs up, but admins should be able to
+    // see them while they are still waiting.
+    try {
+      const pending = await pool.query(`
+        SELECT pending_referral_code AS code, COUNT(*)::int AS count
+          FROM users
+         WHERE pending_referral_code IS NOT NULL
+           AND BTRIM(pending_referral_code) <> ''
+         GROUP BY pending_referral_code
+         ORDER BY count DESC
+      `);
+      totals.pendingReferrals = pending.rows.map(r => ({ code: r.code, count: Number(r.count) }));
+    } catch (_) {
+      totals.pendingReferrals = [];
+    }
 
     return res.json({ ok: true, totals, referrers });
   } catch (e) {
@@ -4750,7 +4854,12 @@ app.post('/admin/sms/reprocess', async (req, res) => {
     const r = await pool.query('SELECT * FROM incoming_sms WHERE id = $1', [smsId]);
     if (r.rows.length === 0) return res.status(404).json({ ok: false, error: 'not-found' });
     await pool.query('UPDATE incoming_sms SET processed = false WHERE id = $1', [smsId]);
-    await processIncomingSmsSnapshot(r.rows[0]);
+    // ─── FIX 1: processIncomingSmsSnapshot() early-returns when row.processed
+    // is truthy. The row we fetched above still has processed=true, so we must
+    // re-read the DB state after the UPDATE to pass a row that actually
+    // reflects the just-cleared flag.
+    const fresh = await pool.query('SELECT * FROM incoming_sms WHERE id = $1', [smsId]);
+    await processIncomingSmsSnapshot(fresh.rows[0]);
     const after = await pool.query('SELECT processed, matched_tx_id FROM incoming_sms WHERE id = $1', [smsId]);
     res.json({ ok: true, processed: after.rows[0]?.processed, matchedTxId: after.rows[0]?.matched_tx_id || null });
   } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
@@ -4779,7 +4888,16 @@ async function expireSignupBonus(uid){
     const deduction=Math.min(Math.max(0,Number(u.play_wallet||0)),remaining);
     await c.query('UPDATE users SET play_wallet=GREATEST(0,play_wallet-$1),signup_bonus_remaining=0,updated_at=$2,wallet_updated_at=$2 WHERE username=$3',[deduction,at,uid]);
     await c.query('COMMIT');
-    await addNotification(uid,{type:'notification',message:'Your 15 Birr welcome bonus has expired. Any unused bonus amount has been removed from your play wallet.',status:'info'});
+    // ─── FIX 2: use the real deduction amount, and skip the notification
+    // entirely when the deduction is 0. New signups get no bonus at all, so
+    // this path only fires for legacy accounts that still had a nonzero balance.
+    if (deduction > 0) {
+      await addNotification(uid,{
+        type:'notification',
+        message:`Your ${deduction} Birr welcome bonus has expired and has been removed from your play wallet.`,
+        status:'info'
+      });
+    }
     return true;
   }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
 }
@@ -4928,7 +5046,7 @@ server.on('upgrade', (req, socket, head) => {
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`Server listening on 0.0.0.0:${PORT}`);
   console.log('ℹ️ New-user signup bonus is disabled.');
-  
+
   (async () => {
     try {
       await initDb();
