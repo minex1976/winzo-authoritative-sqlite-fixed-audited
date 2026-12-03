@@ -241,7 +241,7 @@ function setupTelegramBot() {
   
   bot.onText(/\/invite/, (msg) => {
       botUserStates.delete(msg.chat.id);
-      const refLink = `https://t.me/WinzoBettingBot?startapp=ref_tg_${msg.from.id}`;
+      const refLink = `http://t.me/WinzoBettingBot?startapp=ref_tg_${msg.from.id}`;
       safeBotSend(msg.chat.id, `🎁 *Invite friends and earn 5%!*\n\nShare this link:\n\`${refLink}\`\n\nOr open the app to see the full referral menu:`, { parse_mode: 'Markdown', ...getMiniAppButton("Open Referral Menu", "invite") });
   });
   
@@ -368,7 +368,7 @@ function setupTelegramBot() {
           }
           if (text === 'Invite 🔗') {
               botUserStates.delete(chatId);
-              const refLink = `https://t.me/WinzoBettingBot?startapp=ref_tg_${msg.from.id}`;
+              const refLink = `http://t.me/WinzoBettingBot?startapp=ref_tg_${msg.from.id}`;
               return safeBotSend(chatId, `🎁 *Invite friends and earn 5%!*\n\nShare this link:\n\`${refLink}\`\n\nOr open the app to see the full referral menu:`, { parse_mode: 'Markdown', ...getMiniAppButton("Open Referral Menu", "invite") });
           }
           if (text === 'Convert Bonus 💱') {
@@ -1133,10 +1133,24 @@ async function ensureUser(username, referredBy = null, bot = false, extra = {}) 
         const sanitized = sanitizeFingerprint(extra.device_fingerprint);
         if (sanitized && current.device_fingerprint !== sanitized) patch.device_fingerprint = sanitized;
       }
+      // A referral may be attached to an existing Telegram account only when
+      // the account has no referrer yet. Never replace an established referrer.
+      let resolvedReferrer = null;
+      if (referredBy && !String(current.referred_by || '').trim()) {
+        resolvedReferrer = await resolveReferralUid(referredBy, clean);
+      }
       if (Object.keys(patch).length) {
         const setClauses = Object.keys(patch).map((key, i) => `${key} = $${i + 2}`).join(', ');
         const values = [clean, ...Object.values(patch)];
         await client.query(`UPDATE users SET ${setClauses}, updated_at = $${values.length + 1} WHERE username = $1`, [...values, now()]);
+      }
+      if (resolvedReferrer) {
+        // Conditional update protects against concurrent signup attempts.
+        await client.query(
+          `UPDATE users SET referred_by = $2, updated_at = $3
+           WHERE username = $1 AND (referred_by IS NULL OR BTRIM(referred_by) = '')`,
+          [clean, resolvedReferrer, now()]
+        );
       }
       if (extra.last_ip || extra.device_fingerprint) {
         signalPayload = { ip: extra.last_ip || null, fingerprint: extra.device_fingerprint || null };
@@ -3140,7 +3154,7 @@ async function handle(ws, m) {
     }
 
     const clientIp = websocketClientIp(ws);
-    await ensureUser(uid, m.ref || null, false, {
+    await ensureUser(uid, m.authMode === 'signup' ? (m.ref || null) : null, false, {
       telegram_id: telegramUser.id,
       display_name: [telegramUser.first_name, telegramUser.last_name].filter(Boolean).join(' ') || uid,
       last_ip: clientIp,
