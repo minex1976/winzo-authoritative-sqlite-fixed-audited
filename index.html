@@ -2118,6 +2118,7 @@
     const TELEGRAM_BOT_LINK = 'http://t.me/WinzoBettingBot';
     const DEFAULT_RESULTS_SECONDS = 15;
 
+    let tg = null;
     let telegramDetectedUsername = null;
     let telegramDetectedDisplayName = null;
     let currentDisplayName = null;
@@ -2132,21 +2133,24 @@
         try {
             const urlParams = new URLSearchParams(window.location.search);
             let ref = urlParams.get('ref') || urlParams.get('startapp') || urlParams.get('start') || null;
-            if (!ref && tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) ref = tg.initDataUnsafe.start_param;
+            if (!ref && tg?.initDataUnsafe?.start_param) ref = tg.initDataUnsafe.start_param;
             if (ref) {
                 try { ref = decodeURIComponent(ref); } catch (_) {}
                 ref = String(ref).replace(/^ref_/, '').replace(/^@/, '').trim();
-                // Referral IDs are canonical Telegram IDs or legacy usernames.
-                if (/^(tg_\d{1,20}|[A-Za-z0-9_]{1,32})$/.test(ref)) {
+                // First-touch attribution is sticky: later menu visits cannot replace it.
+                if (!pendingReferralCode && /^(tg_\d{1,20}|[A-Za-z0-9_]{1,32})$/.test(ref)) {
                     pendingReferralCode = ref;
                     localStorage.setItem('winzo_pending_referral', ref);
                 }
-            } else if (!pendingReferralCode) {
+            }
+            if (!pendingReferralCode) {
                 const saved = localStorage.getItem('winzo_pending_referral');
                 if (saved && /^(tg_\d{1,20}|[A-Za-z0-9_]{1,32})$/.test(saved)) pendingReferralCode = saved;
             }
         } catch (e) {}
     }
+    // Capture a normal bot-web-app URL referral before Telegram identity is available.
+    captureReferralCode();
 
     let audioCtx = null; let audioInitialized = false;
     const generatedEffectNodes = new Set();
@@ -2340,7 +2344,7 @@
         playNoWinnerAudio();
     }
 
-    let tg = null; let telegramUser = null; let isTelegram = false;
+    let telegramUser = null; let isTelegram = false;
     let telegramDetectionAttempts = 0; const maxTelegramAttempts = 10;
 
     function waitForTelegramInitData(timeoutMs = 5000) {
@@ -2369,9 +2373,14 @@
                 tg.ready(); tg.expand(); isTelegram = true;
                 let user = null;
                 if (tg.initDataUnsafe && tg.initDataUnsafe.user) user = tg.initDataUnsafe.user;
-                else if (tg.initData && tg.initData.user) {
-                    try { const parsed = JSON.parse(decodeURIComponent(tg.initData)); if (parsed.user) user = parsed.user; } catch (e) {}
+                else if (tg.initData) {
+                    try {
+                        const encodedUser = new URLSearchParams(tg.initData).get('user');
+                        if (encodedUser) user = JSON.parse(encodedUser);
+                    } catch (e) {}
                 }
+                // Telegram may populate start_param after the first page script runs.
+                captureReferralCode();
                 if (user) {
                     telegramUser = user; captureReferralCode();
                     const detectedName = [user.first_name, user.last_name].filter(Boolean).join(' ').trim()
@@ -4048,7 +4057,7 @@
             this.ws.onmessage = ev => {
                 let m; try { m = JSON.parse(ev.data); } catch { return; }
                 if (m.type === 'authed') {
-                    if (this.authMode === 'signup') {
+                    if (this.authMode === 'signup' && (m.referredBy || m.pendingReferralCodeStored)) {
                         try { localStorage.removeItem('winzo_pending_referral'); pendingReferralCode = null; } catch (_) {}
                     }
                     this.authenticated = true;
