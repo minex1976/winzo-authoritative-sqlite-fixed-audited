@@ -4542,6 +4542,110 @@ app.get('/admin/user-details', async (req, res) => {
   } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
 });
 
+// Pending referral queue for the full admin panel. Includes the stored code and
+// registered accounts so the administrator can inspect and repair exact matches.
+app.get('/admin/pending-referrals', async (req, res) => {
+  if (!isAdmin(req)) return res.status(403).json({ ok: false, error: 'admin-key-rejected' });
+  try {
+    const [pendingResult, usersResult] = await Promise.all([
+      pool.query(`
+        SELECT username, display_name, telegram_id, pending_referral_code, created_at
+          FROM users
+         WHERE pending_referral_code IS NOT NULL
+           AND BTRIM(pending_referral_code) <> ''
+           AND (referred_by IS NULL OR BTRIM(referred_by) = '')
+         ORDER BY created_at DESC NULLS LAST, username ASC
+         LIMIT 1000
+      `),
+      pool.query(`SELECT username, display_name, telegram_id FROM users ORDER BY display_name ASC, username ASC`)
+    ]);
+    const referrers = usersResult.rows.map(u => ({
+      uid: String(u.username),
+      name: String(u.display_name || u.username),
+      telegramId: u.telegram_id == null ? null : String(u.telegram_id)
+    }));
+    const pending = [];
+    for (const row of pendingResult.rows) {
+      const uid = String(row.username);
+      const code = String(row.pending_referral_code || '');
+      let suggestedReferrerUid = null;
+      try { suggestedReferrerUid = await resolveReferralUid(code, uid); } catch (_) {}
+      const suggested = referrers.find(u => u.uid === suggestedReferrerUid);
+      pending.push({
+        referredUid: uid,
+        playerName: String(row.display_name || uid),
+        telegramId: row.telegram_id == null ? null : String(row.telegram_id),
+        pendingCode: code,
+        createdAt: Number(row.created_at || 0),
+        suggestedReferrerUid: suggested?.uid || null,
+        suggestedReferrerName: suggested?.name || null
+      });
+    }
+    return res.json({ ok: true, pending, referrers, count: pending.length });
+  } catch (e) {
+    console.error('[ADMIN/PENDING-REFERRALS]', e);
+    return res.status(500).json({ ok: false, error: 'pending-referrals-load-failed' });
+  }
+});
+
+// Manually repair a pending referral only when the stored invitation code
+// independently resolves to the exact referrer selected by the administrator.
+// This endpoint never overwrites an established referrer or changes balances.
+app.post('/admin/referrals/link', async (req, res) => {
+  if (!isAdmin(req)) return res.status(403).json({ ok: false, error: 'admin-key-rejected' });
+  const referredUid = safeUid(req.body?.referredUid);
+  const referrerUid = safeUid(req.body?.referrerUid);
+  if (!referredUid || !referrerUid) return res.status(400).json({ ok: false, error: 'referredUid-and-referrerUid-required' });
+  if (referredUid === referrerUid) return res.status(400).json({ ok: false, error: 'self-referral-not-allowed' });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const referredResult = await client.query('SELECT username, referred_by, pending_referral_code FROM users WHERE username = $1 FOR UPDATE', [referredUid]);
+    if (!referredResult.rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ ok: false, error: 'referred-user-not-found' });
+    }
+    const referred = referredResult.rows[0];
+    if (String(referred.referred_by || '').trim()) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ ok: false, error: 'referred-user-already-linked', referredBy: referred.referred_by });
+    }
+    const code = String(referred.pending_referral_code || '').trim();
+    if (!code) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ ok: false, error: 'no-pending-referral-code' });
+    }
+    const referrerResult = await client.query('SELECT username FROM users WHERE username = $1 FOR UPDATE', [referrerUid]);
+    if (!referrerResult.rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ ok: false, error: 'referrer-user-not-found' });
+    }
+    // resolveReferralUid checks both Telegram-ID code variants and legacy UID codes.
+    const verifiedUid = await resolveReferralUid(code, referredUid);
+    if (!verifiedUid || verifiedUid !== referrerUid) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ ok: false, error: 'selected-referrer-does-not-match-pending-code' });
+    }
+    const update = await client.query(
+      `UPDATE users SET referred_by = $2, pending_referral_code = NULL, updated_at = $3
+        WHERE username = $1 AND (referred_by IS NULL OR BTRIM(referred_by) = '')
+        RETURNING username, referred_by`,
+      [referredUid, referrerUid, now()]
+    );
+    if (!update.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ ok: false, error: 'referral-link-conflict' });
+    }
+    await client.query('COMMIT');
+    console.log(`[ADMIN/REFERRAL-LINK] ${referredUid} linked to ${referrerUid} after pending-code verification`);
+    return res.json({ ok: true, referredUid, referrerUid, pendingCode: code });
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch (_) {}
+    console.error('[ADMIN/REFERRAL-LINK]', e);
+    return res.status(500).json({ ok: false, error: 'referral-link-failed' });
+  } finally { client.release(); }
+});
+
 // Referral analytics for the admin dashboard. Read-only: this endpoint never
 // changes balances, referral attribution, or transaction records.
 app.get('/admin/analytics/referrals', reportingReadAuth, async (req, res) => {
