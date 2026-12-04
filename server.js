@@ -175,18 +175,27 @@ function setupTelegramBot() {
       { command: '/support', description: 'Support' }
   ]).catch(err => console.error('Bot commands error:', err.message));
 
-  const getMiniAppButton = (text = "Play Winzo 🎮", action = null) => {
+  const getMiniAppButton = async (text = "Play Winzo 🎮", action = null, telegramId = null) => {
       let url = process.env.MINI_APP_URL || 'https://your-aletcloud-url.com';
-      if (action) {
-          url += (url.includes('?') ? '&' : '?') + 'action=' + action;
-      }
-      return {
-          reply_markup: {
-              inline_keyboard: [[
-                  { text: text, web_app: { url: url } }
-              ]]
+      const params = new URLSearchParams();
+      if (action) params.set('action', action);
+      // Carry the first-touch invitation through every bot menu route, even
+      // when the user does not open the app immediately after /start.
+      if (telegramId) {
+          try {
+              const intent = await pool.query(
+                  'SELECT referral_code FROM telegram_referral_intents WHERE telegram_id = $1',
+                  [String(telegramId)]
+              );
+              const referralCode = intent.rows[0]?.referral_code;
+              if (referralCode) params.set('ref', referralCode);
+          } catch (e) {
+              console.error('[REFERRAL] could not load Telegram referral intent:', e.message);
           }
-      };
+      }
+      const query = params.toString();
+      if (query) url += (url.includes('?') ? '&' : '?') + query;
+      return { reply_markup: { inline_keyboard: [[{ text, web_app: { url } }]] } };
   };
 
   const getMainKeyboard = () => {
@@ -203,20 +212,38 @@ function setupTelegramBot() {
       };
   };
 
-  bot.onText(/\/start/, (msg) => {
+  bot.onText(/\/start(?:@\w+)?(?:\s+(.+))?/, async (msg) => {
       botUserStates.delete(msg.chat.id);
+      const payload = String(msg.text || '').trim().split(/\s+/, 2)[1] || '';
+      const referralMatch = payload.match(/^(?:ref_)?tg_(\d{1,20})$/i) || payload.match(/^ref_(\d{1,20})$/i);
+      if (referralMatch && String(msg.from.id) !== String(referralMatch[1])) {
+          const referralCode = `tg_${referralMatch[1]}`;
+          try {
+              // First valid referral wins. Repeated /start or later invitations
+              // cannot silently replace the original attribution.
+              await pool.query(
+                  `INSERT INTO telegram_referral_intents (telegram_id, referral_code, created_at, updated_at)
+                   VALUES ($1, $2, $3, $3)
+                   ON CONFLICT (telegram_id) DO NOTHING`,
+                  [String(msg.from.id), referralCode, now()]
+              );
+              console.log(`[REFERRAL] stored bot deep-link intent for Telegram user ${msg.from.id}`);
+          } catch (e) {
+              console.error('[REFERRAL] could not persist bot deep-link intent:', e.message);
+          }
+      }
       safeBotSend(msg.chat.id, "Welcome to *Winzo*! Choose an option from the menu below.", { parse_mode: 'Markdown', reply_markup: getMainKeyboard() });
-      safeBotSend(msg.chat.id, "Launch the app directly:", getMiniAppButton());
+      safeBotSend(msg.chat.id, "Launch the app directly:", await getMiniAppButton("Play Winzo 🎮", null, msg.from.id));
   });
 
-  bot.onText(/\/play/, (msg) => {
+  bot.onText(/\/play/, async (msg) => {
       botUserStates.delete(msg.chat.id);
-      safeBotSend(msg.chat.id, "Ready to play? Launch the app below:", getMiniAppButton("Play Now 🎲", "play"));
+      safeBotSend(msg.chat.id, "Ready to play? Launch the app below:", await getMiniAppButton("Play Now 🎲", "play", msg.from.id));
   });
 
-  bot.onText(/\/register/, (msg) => {
+  bot.onText(/\/register/, async (msg) => {
       botUserStates.delete(msg.chat.id);
-      safeBotSend(msg.chat.id, "Please launch the Mini App to register and verify your account.", getMiniAppButton("Register Now", "register"));
+      safeBotSend(msg.chat.id, "Please launch the Mini App to register and verify your account.", await getMiniAppButton("Register Now", "register", msg.from.id));
   });
 
   bot.onText(/\/withdraw/, (msg) => {
@@ -225,15 +252,15 @@ function setupTelegramBot() {
       safeBotSend(chatId, "እባክዎ ወጪ የሚያደርጉትን የብር መጠን ይግለፁ");
   });
 
-  bot.onText(/\/transfer/, (msg) => {
+  bot.onText(/\/transfer/, async (msg) => {
       botUserStates.delete(msg.chat.id);
-      safeBotSend(msg.chat.id, "Transfer funds between Main and Play wallets in the app.", getMiniAppButton("Transfer 🔄", "transfer"));
+      safeBotSend(msg.chat.id, "Transfer funds between Main and Play wallets in the app.", await getMiniAppButton("Transfer 🔄", "transfer", msg.from.id));
   });
 
-  bot.onText(/\/invite/, (msg) => {
+  bot.onText(/\/invite/, async (msg) => {
       botUserStates.delete(msg.chat.id);
-      const refLink = `http://t.me/WinzoBettingBot?startapp=ref_tg_${msg.from.id}`;
-      safeBotSend(msg.chat.id, `🎁 *Invite friends and earn 5%!*\n\nShare this link:\n\`${refLink}\`\n\nOr open the app to see the full referral menu:`, { parse_mode: 'Markdown', ...getMiniAppButton("Open Referral Menu", "invite") });
+      const refLink = `http://t.me/WinzoBettingBot?start=ref_tg_${msg.from.id}`;
+      safeBotSend(msg.chat.id, `🎁 *Invite friends and earn 5%!*\n\nShare this link:\n\`${refLink}\`\n\nOr open the app to see the full referral menu:`, { parse_mode: 'Markdown', ...await getMiniAppButton("Open Referral Menu", "invite", msg.from.id) });
   });
 
   bot.onText(/\/instruction/, (msg) => {
@@ -278,11 +305,11 @@ function setupTelegramBot() {
       try {
           const res = await pool.query('SELECT main_wallet, play_wallet FROM users WHERE username = $1', [uid]);
           if (res.rows.length === 0) {
-              safeBotSend(msg.chat.id, "You don't have an account yet. Please launch the Mini App to register.", getMiniAppButton("Register Now", "register"));
+              safeBotSend(msg.chat.id, "You don't have an account yet. Please launch the Mini App to register.", await getMiniAppButton("Register Now", "register", msg.from.id));
           } else {
               const main = Number(res.rows[0].main_wallet).toFixed(2);
               const play = Number(res.rows[0].play_wallet).toFixed(2);
-              safeBotSend(msg.chat.id, `📊 *Your Winzo Balance*\n\n💰 Main Wallet: *${main} Birr*\n🎮 Play Wallet: *${play} Birr*`, { parse_mode: 'Markdown', ...getMiniAppButton("Open App") });
+              safeBotSend(msg.chat.id, `📊 *Your Winzo Balance*\n\n💰 Main Wallet: *${main} Birr*\n🎮 Play Wallet: *${play} Birr*`, { parse_mode: 'Markdown', ...await getMiniAppButton("Open App", null, msg.from.id) });
           }
       } catch (e) {
           console.error('[BOT BALANCE]', e.message);
@@ -301,19 +328,19 @@ function setupTelegramBot() {
           const chatId = msg.chat.id;
           const text = msg.text ? msg.text.trim() : '';
 
-          if (text === 'Play 🎮') { botUserStates.delete(chatId); return safeBotSend(chatId, "Ready to play? Launch the app below:", getMiniAppButton("Play Now 🎲", "play")); }
-          if (text === 'Register 📝') { botUserStates.delete(chatId); return safeBotSend(chatId, "Please launch the Mini App to register and verify your account.", getMiniAppButton("Register Now", "register")); }
+          if (text === 'Play 🎮') { botUserStates.delete(chatId); return safeBotSend(chatId, "Ready to play? Launch the app below:", await getMiniAppButton("Play Now 🎲", "play", msg.from.id)); }
+          if (text === 'Register 📝') { botUserStates.delete(chatId); return safeBotSend(chatId, "Please launch the Mini App to register and verify your account.", await getMiniAppButton("Register Now", "register", msg.from.id)); }
           if (text === 'Check Balance 💵') {
               botUserStates.delete(chatId);
               const uid = `tg_${msg.from.id}`; 
               try {
                   const res = await pool.query('SELECT main_wallet, play_wallet FROM users WHERE username = $1', [uid]);
                   if (res.rows.length === 0) {
-                      safeBotSend(chatId, "You don't have an account yet. Please launch the Mini App to register.", getMiniAppButton("Register Now", "register"));
+                      safeBotSend(chatId, "You don't have an account yet. Please launch the Mini App to register.", await getMiniAppButton("Register Now", "register", msg.from.id));
                   } else {
                       const main = Number(res.rows[0].main_wallet).toFixed(2);
                       const play = Number(res.rows[0].play_wallet).toFixed(2);
-                      safeBotSend(chatId, `📊 *Your Winzo Balance*\n\n💰 Main Wallet: *${main} Birr*\n🎮 Play Wallet: *${play} Birr*`, { parse_mode: 'Markdown', ...getMiniAppButton("Open App") });
+                      safeBotSend(chatId, `📊 *Your Winzo Balance*\n\n💰 Main Wallet: *${main} Birr*\n🎮 Play Wallet: *${play} Birr*`, { parse_mode: 'Markdown', ...await getMiniAppButton("Open App", null, msg.from.id) });
                   }
               } catch (e) { safeBotSend(chatId, "⚠️ Could not fetch balance. Please try again later."); }
               return;
@@ -351,15 +378,15 @@ function setupTelegramBot() {
 💡 *ማሳሰቢያ:* ሁሉም ጨዋታዎች በPlay Wallet የሚጫወቱ ሲሆን፣ የሽልማት ገንዘብ በቀጥታ ወደ Main Wallet ይገባል።`; 
               return safeBotSend(chatId, instructionText, { parse_mode: 'Markdown' });
           }
-          if (text === 'Transfer 🎁') { botUserStates.delete(chatId); return safeBotSend(chatId, "Transfer funds between Main and Play wallets in the app.", getMiniAppButton("Transfer 🔄", "transfer")); }
+          if (text === 'Transfer 🎁') { botUserStates.delete(chatId); return safeBotSend(chatId, "Transfer funds between Main and Play wallets in the app.", await getMiniAppButton("Transfer 🔄", "transfer", msg.from.id)); }
           if (text === 'Withdraw 🤑') {
               botUserStates.set(chatId, { state: 'WAITING_FOR_WITHDRAW_AMOUNT' });
               return safeBotSend(chatId, "እባክዎ ወጪ የሚያደርጉትን የብር መጠን ይላኩ");
           }
           if (text === 'Invite 🔗') {
               botUserStates.delete(chatId);
-              const refLink = `http://t.me/WinzoBettingBot?startapp=ref_tg_${msg.from.id}`;
-              return safeBotSend(chatId, `🎁 *Invite friends and earn 5%!*\n\nShare this link:\n\`${refLink}\`\n\nOr open the app to see the full referral menu:`, { parse_mode: 'Markdown', ...getMiniAppButton("Open Referral Menu", "invite") });
+              const refLink = `http://t.me/WinzoBettingBot?start=ref_tg_${msg.from.id}`;
+              return safeBotSend(chatId, `🎁 *Invite friends and earn 5%!*\n\nShare this link:\n\`${refLink}\`\n\nOr open the app to see the full referral menu:`, { parse_mode: 'Markdown', ...await getMiniAppButton("Open Referral Menu", "invite", msg.from.id) });
           }
           if (text === 'Convert Bonus 💱') {
               botUserStates.delete(chatId);
@@ -511,6 +538,12 @@ async function initDb() {
       );
       CREATE TABLE IF NOT EXISTS telegram_users (
           telegram_id BIGINT PRIMARY KEY, uid VARCHAR(64), username VARCHAR(64), telegram_username VARCHAR(64), updated_at BIGINT
+      );
+      CREATE TABLE IF NOT EXISTS telegram_referral_intents (
+          telegram_id VARCHAR(32) PRIMARY KEY,
+          referral_code VARCHAR(128) NOT NULL,
+          created_at BIGINT NOT NULL,
+          updated_at BIGINT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS notifications (
           id VARCHAR(128) PRIMARY KEY, username VARCHAR(64), type VARCHAR(32), message TEXT, status VARCHAR(32),
@@ -1178,9 +1211,12 @@ async function ensureUser(username, referredBy = null, bot = false, extra = {}) 
       // stored at signup when the referrer did not exist yet.
       let resolvedReferrer = null;
       if (!String(current.referred_by || '').trim()) {
-        const codeToResolve = referredBy || current.pending_referral_code || null;
+        const codeToResolve = current.pending_referral_code || referredBy || null;
         if (codeToResolve) {
           resolvedReferrer = await resolveReferralUid(codeToResolve, clean);
+          if (!resolvedReferrer && !current.pending_referral_code && referredBy) {
+            patch.pending_referral_code = String(referredBy).slice(0, 128);
+          }
         }
       }
       if (Object.keys(patch).length) {
@@ -1199,7 +1235,7 @@ async function ensureUser(username, referredBy = null, bot = false, extra = {}) 
       if (extra.last_ip || extra.device_fingerprint) {
         signalPayload = { ip: extra.last_ip || null, fingerprint: extra.device_fingerprint || null };
       }
-      return { ...current, ...patch };
+      return { ...current, ...patch, referred_by: resolvedReferrer || current.referred_by || null, pending_referral_code: resolvedReferrer ? null : (patch.pending_referral_code || current.pending_referral_code || null) };
     }
     const t = now();
     const sanitizedFp = extra.device_fingerprint ? sanitizeFingerprint(extra.device_fingerprint) : null;
@@ -3313,7 +3349,7 @@ async function handle(ws, m) {
     }
 
     const clientIp = websocketClientIp(ws);
-    await ensureUser(uid, m.authMode === 'signup' ? (m.ref || null) : null, false, {
+    const ensuredAuthUser = await ensureUser(uid, m.ref || null, false, {
       telegram_id: telegramUser.id,
       display_name: [telegramUser.first_name, telegramUser.last_name].filter(Boolean).join(' ') || uid,
       last_ip: clientIp,
@@ -3338,7 +3374,7 @@ async function handle(ws, m) {
     const holdRes = await pool.query('SELECT withdrawal_hold_until FROM users WHERE username = $1', [uid]);
     const sessionToken = issueSessionToken(uid);
     const withdrawalHoldUntil = Number(holdRes.rows[0]?.withdrawal_hold_until || 0);
-    send(ws, { type: 'authed', uid, displayName: ws.displayName, telegramId: telegramUser.id, withdrawalHoldUntil, sessionToken });
+    send(ws, { type: 'authed', uid, displayName: ws.displayName, telegramId: telegramUser.id, withdrawalHoldUntil, sessionToken, referredBy: ensuredAuthUser?.referred_by || null, pendingReferralCodeStored: Boolean(ensuredAuthUser?.pending_referral_code) });
 
     await sendPendingBroadcasts(uid, ws);
     await expireSignupBonus(uid);
