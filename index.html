@@ -3754,7 +3754,7 @@
         if (!currentUser) return;
         const refIdentity = (telegramUser && telegramUser.id) || (tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id);
         const refCode = refIdentity ? `tg_${refIdentity}` : currentUser;
-        const link = `${TELEGRAM_BOT_LINK}?startapp=ref_${encodeURIComponent(refCode)}`;
+        const link = `${TELEGRAM_BOT_LINK}?start=ref_${encodeURIComponent(refCode)}`;
         if (referralLink) referralLink.value = link;
         if (referralModal) referralModal.classList.add('active');
         closeMoreDropdown();
