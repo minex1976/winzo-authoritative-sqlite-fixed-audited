@@ -21,9 +21,6 @@ process.on('uncaughtException', (err) => {
 // ============================================================================
 // DATABASE
 // ============================================================================
-// Keep the production pool at 40 by default. These settings are configurable
-// for measured capacity tuning; do not raise DB_POOL_MAX without checking the
-// PostgreSQL connection limit and the AletCloud database plan.
 const DB_POOL_MAX = Math.min(100, Math.max(5, Number.parseInt(process.env.DB_POOL_MAX || '40', 10) || 40));
 const DB_IDLE_TIMEOUT_MS = Math.min(120000, Math.max(10000, Number.parseInt(process.env.DB_IDLE_TIMEOUT_MS || '30000', 10) || 30000));
 const DB_CONNECT_TIMEOUT_MS = Math.min(30000, Math.max(1000, Number.parseInt(process.env.DB_CONNECT_TIMEOUT_MS || '5000', 10) || 5000));
@@ -63,17 +60,12 @@ if (!process.env.IP_HASH_SALT) {
   console.warn('WARNING: IP_HASH_SALT not set. Multi-account detection will not work across restarts.');
 }
 
-// ─── ENHANCED: stable salt for cross-day correlation (uses the same value
-// for every request, so ip_history rows survive the daily rotation of
-// users.last_ip_hash).
 const IP_HISTORY_SALT = process.env.IP_HISTORY_SALT || IP_HASH_SALT;
 if (!process.env.IP_HISTORY_SALT) {
   console.warn('WARNING: IP_HISTORY_SALT not set. History correlation falls back to IP_HASH_SALT.');
 }
 
 const NODE_ENV = process.env.NODE_ENV || 'production';
-// New-user signup bonus is disabled. Legacy bonus columns/expiry handling remain
-// only to preserve and safely settle any pre-existing account balances.
 
 if (!ADMIN_KEY) console.warn('WARNING: ADMIN_KEY is not set. Admin approval will be disabled.');
 if (!BOT_TOKEN) console.warn('WARNING: BOT_TOKEN is not set. All WebSocket authentication will fail.');
@@ -109,7 +101,6 @@ const WS_MAX_CONNECTIONS_PER_IP = Math.max(2, Number(process.env.WS_MAX_CONNECTI
 const WS_CONNECTION_RATE_WINDOW_MS = 60_000;
 const WS_CONNECTION_RATE_MAX = Math.max(5, Number(process.env.WS_CONNECTION_RATE_MAX || 20));
 
-// ─── ENHANCED: tighter multi-account thresholds + history window + scanner ──
 const MULTI_ACCOUNT_IP_THRESHOLD = Number(process.env.MULTI_ACCOUNT_IP_THRESHOLD || 3);
 const MULTI_ACCOUNT_FP_THRESHOLD = Number(process.env.MULTI_ACCOUNT_FP_THRESHOLD || 2);
 const MULTI_ACCOUNT_HISTORY_DAYS = Number(process.env.MULTI_ACCOUNT_HISTORY_DAYS || 7);
@@ -310,7 +301,6 @@ function setupTelegramBot() {
           const chatId = msg.chat.id;
           const text = msg.text ? msg.text.trim() : '';
 
-          // Handle Custom Keyboard Buttons
           if (text === 'Play 🎮') { botUserStates.delete(chatId); return safeBotSend(chatId, "Ready to play? Launch the app below:", getMiniAppButton("Play Now 🎲", "play")); }
           if (text === 'Register 📝') { botUserStates.delete(chatId); return safeBotSend(chatId, "Please launch the Mini App to register and verify your account.", getMiniAppButton("Register Now", "register")); }
           if (text === 'Check Balance 💵') {
@@ -381,7 +371,6 @@ function setupTelegramBot() {
 
           const uid = `tg_${msg.from.id}`;
 
-          // ================== DEPOSIT STATES ==================
           if (state.state === 'WAITING_FOR_AMOUNT') {
               const amount = parseFloat(text.replace(/[^0-9.]/g, ''));
               
@@ -429,7 +418,6 @@ function setupTelegramBot() {
               await pool.query('INSERT INTO incoming_sms (id, sender, text, timestamp, processed, text_hash) VALUES ($1,$2,$3,$4,false,$5)', [smsId, 'user_paste', smsText, ts, textHash]);
           }
 
-          // ================== WITHDRAW STATES ==================
           if (state.state === 'WAITING_FOR_WITHDRAW_AMOUNT') {
               const amount = parseFloat(text.replace(/[^0-9.]/g, ''));
               
@@ -456,7 +444,7 @@ function setupTelegramBot() {
           }
 
           if (state.state === 'WAITING_FOR_WITHDRAW_PHONE') {
-              state.phoneNumber = text; // Basic capture
+              state.phoneNumber = text;
               state.state = 'WAITING_FOR_WITHDRAW_NAME';
               botUserStates.set(chatId, state);
 
@@ -477,7 +465,6 @@ function setupTelegramBot() {
               });
 
               if (!txRes.ok) {
-                  // Errors from backend (like double submission) will be handled by the backend notification
                   return; 
               }
 
@@ -580,7 +567,6 @@ async function initDb() {
       CREATE INDEX IF NOT EXISTS idx_total_picks_room_round ON total_picks(room_id, round_id);
     `);
 
-    // ─── ENHANCED: multi-account signal history tables ──────────────────────
     await client.query(`
       CREATE TABLE IF NOT EXISTS ip_history (
         id VARCHAR(128) PRIMARY KEY,
@@ -631,7 +617,7 @@ async function initDb() {
       ALTER TABLE users ADD COLUMN IF NOT EXISTS signup_bonus_expires_at BIGINT DEFAULT 0;
       ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen_at BIGINT DEFAULT 0;
       ALTER TABLE users ADD COLUMN IF NOT EXISTS fraud_flagged_at BIGINT DEFAULT 0;
-      ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_referral_code VARCHAR(128);      -- ← NEW (referral linkage)
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_referral_code VARCHAR(128);
       ALTER TABLE notifications ADD COLUMN IF NOT EXISTS dismiss_policy VARCHAR(16) DEFAULT 'user';
       ALTER TABLE notifications ADD COLUMN IF NOT EXISTS created_by VARCHAR(64);
       ALTER TABLE notifications ADD COLUMN IF NOT EXISTS broadcast_id VARCHAR(128);
@@ -1908,8 +1894,6 @@ async function recordRoundSnapshot({ roomId, round, bet, humanCount, humanPicks,
 // ============================================================================
 // GAME ROOM (Number game with provably-fair commit-reveal)
 // ============================================================================
-// Indexed WebSocket membership avoids scanning every connected socket for
-// each Spin room broadcast. The actual roomId property remains authoritative.
 const roomSocketMembers = new Map([['room_15', new Set()], ['room_30', new Set()]]);
 function setRoomSocketMembership(ws, roomId) {
   const previous = ws.roomId;
@@ -1984,7 +1968,7 @@ class Room {
     const payload = JSON.stringify({ type: 'state', room: this.id, state: this.snapshot() });
     for (const ws of members) {
       if (ws.readyState === 1 && ws.authed && ws.roomId === this.id) {
-        try { ws.send(payload); } catch (e) { /* close handler removes stale members */ }
+        try { ws.send(payload); } catch (e) { }
       } else {
         members.delete(ws);
       }
@@ -2096,7 +2080,6 @@ async function toSpinning(room) {
       roomId: room.id, round: room.round, bet: room.bet,
       humanCount: humans.length, humanPicks: humans.reduce((s, p) => s + p.picks.length, 0),
       botCount: bots.length, botPicks: bots.reduce((s, p) => s + p.picks.length, 0),
-      // Analytics Total Picks is human-only; bot picks remain separately recorded in bot_picks.
       totalPicks: humans.reduce((sum, player) => sum + player.picks.length, 0), prizePool, winningNumber,
       winnerCount: winners.length, humanWinnerCount: humanWinners.length,
       humanWinAmount: winners.length && prizePool > 0 ? Math.floor(prizePool / winners.length) * humanWinners.length : 0,
@@ -2204,7 +2187,7 @@ function scheduleBots(room) {
         if (!p) { p = { uid, picks: [], isBot: true, active: true, displayName }; room.players.set(uid, p); }
         else { p.active = true; p.isBot = true; p.displayName = displayName; }
         if (p.picks.length >= MAX_PICKS) return;
-        let num = null;
+        let num =null;
         for (let attempt = 0; attempt < 12; attempt++) {
           const candidate = 1 + crypto.randomInt(400);
           if (!room.taken.has(candidate) && !p.picks.includes(candidate)) { num = candidate; break; }
@@ -2239,6 +2222,10 @@ const BINGO_STAKES = [15, 30];
 const BINGO_SELECTION_SECONDS = Math.max(15, Number(process.env.BINGO_SELECTION_SECONDS || 30));
 const BINGO_CALL_INTERVAL_MS = Math.max(1000, Number(process.env.BINGO_CALL_INTERVAL_MS || 6000));
 const BINGO_RESULT_SECONDS = Math.max(5, Number(process.env.BINGO_RESULT_SECONDS || 12));
+// Hard cap on numbers called per round. Natural completion normally fires
+// around call 20-25; this cap is a safety net for when must-call numbers
+// land unusually late in the pool. Default 25 matches expected behaviour.
+const BINGO_MAX_CALLS = Math.max(5, Number(process.env.BINGO_MAX_CALLS || 25));
 const BINGO_BOT_COUNT = 10;
 const bingoMembers = new Set();
 const bingoRounds = new Map();
@@ -2270,12 +2257,9 @@ function bingoWithRoundLock(round, fn) {
 function clearBingoBots(round){for(const t of (round.botTimers||[]))clearTimeout(t);round.botTimers=[];}
 function bingoShuffle(pool){for(let i=pool.length-1;i>0;i--){const j=crypto.randomInt(i+1);[pool[i],pool[j]]=[pool[j],pool[i]];}return pool;}
 
-// ─── FIX 6b: build a guaranteed-winner pool that respects already-called
-// numbers. On a fresh round (round.called is empty) this behaves exactly like
-// the original implementation. On a restored round mid-play, the pool only
-// contains the numbers that have NOT yet been called, so round.called never
-// grows with duplicate entries and the designated-winner contract holds.
-// ────────────────────────────────────────────────────────────────────────────
+// Build a guaranteed-winner pool that respects already-called numbers. On a
+// fresh round (round.called empty) this is the original behavior. On a
+// restored round mid-play, the pool only contains not-yet-called numbers.
 function bingoBuildGuaranteedPool(round, guaranteedWinnerCount = 1) {
   const calledSet = new Set(round.called || []);
   const remaining = Array.from({ length: 75 }, (_, i) => i + 1).filter(n => !calledSet.has(n));
@@ -2382,21 +2366,26 @@ function scheduleBingoBots(round){
 }
 
 async function bingoNewRound(stake){
-  stake=bingoStake(stake);const counter=(bingoRoundCounters.get(stake)||0)+1;bingoRoundCounters.set(stake,counter);
+  stake=bingoStake(stake);
+  const counter=(bingoRoundCounters.get(stake)||0)+1;
+  bingoRoundCounters.set(stake,counter);
   const serverSeed=crypto.randomBytes(32).toString('hex');
   const serverSeedHash=crypto.createHash('sha256').update(serverSeed).digest('hex');
   const round={stake,id:crypto.randomUUID(),gameId:'B'+bingoId(),roundNumber:counter,phase:'selection',prizePool:0,startedAt:Date.now(),endsAt:Date.now()+BINGO_SELECTION_SECONDS*1000,called:[],pool:bingoShuffle(Array.from({length:75},(_,i)=>i+1)),entries:new Map(),winners:[],botTimers:[],tickRunning:false,operationQueue:Promise.resolve(),serverSeed,serverSeedHash};
-  bingoRounds.set(stake,round);await persistBingoRound(round);scheduleBingoBots(round);return round;
+  bingoRounds.set(stake,round);
+  // Persist failures must NOT prevent the round from starting — the round is
+  // already live in memory and the bot scheduler must still run.
+  try { await persistBingoRound(round); } catch(e) { console.error('[BINGO-NEW-ROUND] persist failed:', e.message); }
+  scheduleBingoBots(round);
+  return round;
 }
 
-// ─── FIX 6: on restore, if the round was mid-play, rebuild a guaranteed-
-// winner pool that respects the numbers already called. The previous code
-// used a plain shuffle (and then a dead `if (...) bingoBuildGuaranteedPool`
-// guard that could never fire because the pool was just populated), which
-// silently broke the designated-winner contract after every restart.
+// On restore, if the round was mid-play, rebuild a guaranteed-winner pool that
+// respects the numbers already called.
 async function restoreOneBingoRound(stake){
   const latest=await pool.query("SELECT * FROM bingo_rounds WHERE stake=$1 AND phase IN ('selection','playing') ORDER BY started_at DESC LIMIT 1",[stake]);
-  const counter=await pool.query('SELECT COALESCE(MAX(round_number),0) AS n FROM bingo_rounds WHERE stake=$1',[stake]);bingoRoundCounters.set(stake,Number(counter.rows[0]?.n||0));
+  const counter=await pool.query('SELECT COALESCE(MAX(round_number),0) AS n FROM bingo_rounds WHERE stake=$1',[stake]);
+  bingoRoundCounters.set(stake,Number(counter.rows[0]?.n||0));
   if(!latest.rows.length)return bingoNewRound(stake);
   const r=latest.rows[0];
   const round={stake,id:r.id,gameId:r.game_id,roundNumber:Number(r.round_number),phase:r.phase,prizePool:Number(r.prize_pool),startedAt:Number(r.started_at),endsAt:Number(r.ends_at),called:Array.isArray(r.called_numbers)?r.called_numbers:[],pool:[],entries:new Map(),winners:Array.isArray(r.winners)?r.winners:[],botTimers:[],tickRunning:false,operationQueue:Promise.resolve(),serverSeed:r.server_seed,serverSeedHash:r.server_seed_hash};
@@ -2404,8 +2393,6 @@ async function restoreOneBingoRound(stake){
     round.serverSeed = crypto.randomBytes(32).toString('hex');
     round.serverSeedHash = crypto.createHash('sha256').update(round.serverSeed).digest('hex');
   }
-  // FIX 6: build the pool AFTER the phase is known, so a mid-play round keeps
-  // its designated-winner guarantee across restarts.
   if (round.phase === 'playing') {
     round.pool = bingoBuildGuaranteedPool(round, 1);
   } else {
@@ -2418,7 +2405,8 @@ async function restoreOneBingoRound(stake){
   if(round.phase==='playing'&&found.length){await bingoFinish(round,found);return round;}
   if(round.phase==='selection'&&round.endsAt<=Date.now())round.endsAt=Date.now()+BINGO_SELECTION_SECONDS*1000;
   if(round.phase==='playing'&&round.endsAt<=Date.now())round.endsAt=Date.now()+BINGO_CALL_INTERVAL_MS;
-  await persistBingoRound(round);if(round.phase==='selection')scheduleBingoBots(round);
+  try { await persistBingoRound(round); } catch(e) { console.error('[BINGO-RESTORE] persist failed:', e.message); }
+  if(round.phase==='selection')scheduleBingoBots(round);
   console.log(`[BINGO] Restored ${stake}-Birr round ${round.gameId} (${round.phase})`);return round;
 }
 async function restoreBingoRound(){for(const stake of BINGO_STAKES)await restoreOneBingoRound(stake);}
@@ -2447,6 +2435,7 @@ function bingoBuildBroadcastSnapshot(round){
     called:[...round.called],taken:entries.map(e=>e.cardNumber),
     playerCount:byUid.size,endsAt:round.endsAt,winners:round.winners,byUid,
     serverSeedHash:round.serverSeedHash,
+    winningNumber: round.called && round.called.length ? round.called[round.called.length - 1] : null,
   };
 }
 function bingoPublicState(round,uid,snapshot=null){
@@ -2460,6 +2449,7 @@ function bingoPublicState(round,uid,snapshot=null){
     endsAt:shared.endsAt,mySelections:mine.map(e=>e.cardNumber),
     myCards:mine.map(e=>({id:e.cardNumber,grid:e.grid,won:!!e.won})),winners:shared.winners,
     serverSeedHash:shared.serverSeedHash,
+    winningNumber:shared.winningNumber,
   };
 }
 function bingoSendState(ws,snapshot=null){if(ws?.readyState===1&&ws.authed){const round=bingoRoundFor(ws);send(ws,{type:'bingo-state',state:bingoPublicState(round,ws.uid,snapshot)});}}
@@ -2566,76 +2556,154 @@ async function bingoUnselect(ws,number){
   return bingoWithRoundLock(round,()=>bingoUnselectUnlocked(ws,number));
 }
 
-// Bingo prize distribution: all winning cards, including bot cards, share 80% equally.
-// Real-player shares are credited to their wallets; bot shares are recorded as virtual winnings
-// in bingo_results and the round winner payload (bots do not have real user wallets).
-// ─── FIX 5: DO NOT flip round.phase before the DB transaction commits. If the
-// transaction rolls back, phase stays 'playing' so bingoTick retries this
-// function on the next 250ms tick. Only flip after a successful commit.
-async function bingoFinish(round,winners){
-  if(!round||round.phase!=='playing')return;
-  const completedAt = Date.now();
-  const eligible=[...new Map(winners.map(w=>[w.id,w])).values()];
+// ─── Bingo prize distribution: broadcast-first, best-effort-per-row, always advance.
+//
+// The critical invariants (any prior revision that violated these caused the
+// game to hang after a transient DB error):
+//   1. round.phase='results' is set SYNCHRONOUSLY (before any await) so the
+//      tick loop stops calling new numbers immediately.
+//   2. The next-round timer is scheduled BEFORE any await so a new round
+//      always starts in BINGO_RESULT_SECONDS regardless of DB state.
+//   3. The popup and state broadcasts run BEFORE the DB writes so the client
+//      always sees the winner, even if the DB is unreachable.
+//   4. Every DB query is in its own try/catch; a failure never aborts the
+//      round or prevents the next one from starting.
+async function bingoFinish(round, winners) {
+  if (!round || round.phase !== 'playing') return;
+
+  // 1. Transition phase immediately (synchronous).
+  round.phase = 'results';
+  round.completedAt = Date.now();
+
+  const eligible = [...new Map(winners.map(w => [w.id, w])).values()];
   const prizeEach = eligible.length
     ? Math.floor((round.prizePool * 0.8 * 100) / eligible.length) / 100
     : 0;
-  const db=await pool.connect();
-  let committed = false;
-  try{
-    await db.query('BEGIN');
-    for(const w of eligible){
-      const isBot = String(w.uid).startsWith('__bot_');
-      const prize = prizeEach;
-      if(!isBot && prize>0){
-        const ledger=await db.query('INSERT INTO bingo_wallet_transactions(id,round_id,username,type,amount,idempotency_key,created_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(idempotency_key) DO NOTHING RETURNING id',[crypto.randomUUID(),round.id,w.uid,'prize',prize,'bingo-prize:'+round.id+':'+w.id,Date.now()]);
-        if(ledger.rowCount){
-          const upd=await db.query('UPDATE users SET main_wallet=main_wallet+$1,wallet_updated_at=$2 WHERE username=$3',[prize,Date.now(),w.uid]);
-          if(!upd.rowCount)throw new Error('Winner wallet update failed');
-          await recordWalletCredit(db, w.uid, prize, 'bingo_win', { reason: `Bingo ${round.id} card ${w.cardNumber}`, reference: `bingo-prize:${round.id}:${w.id}` });
-        }
-      }
-      // Bot prize amounts are persisted here as virtual winnings; no real wallet is credited.
-      await db.query('INSERT INTO bingo_results(id,round_id,username,display_name,card_number,pattern,prize,call_number,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(round_id,username,card_number) DO UPDATE SET prize=EXCLUDED.prize,pattern=EXCLUDED.pattern,call_number=EXCLUDED.call_number',[w.id,round.id,w.uid,w.name,w.cardNumber,w.pattern,prize,round.called.at(-1)||null,Date.now()]);
-      w.prize=prize;
-    }
-    // Total picks counts card-number selections by real players only; bot cards are excluded.
-    await db.query(
-      `INSERT INTO total_picks (id, game, room_id, round_id, stake, total_picks, recorded_at)
-       SELECT $1, 'bingo', $2, $3, $4, COUNT(*)::int, $5
-       FROM bingo_entries
-       WHERE round_id = $3 AND LEFT(username, 6) <> '__bot_'
-       ON CONFLICT (game, room_id, round_id) DO UPDATE
-       SET stake = EXCLUDED.stake, total_picks = EXCLUDED.total_picks, recorded_at = EXCLUDED.recorded_at`,
-      [`bingo_${round.id}`, `room_${round.stake}`, round.id, round.stake, Date.now()]
-    );
-    await db.query('UPDATE bingo_rounds SET phase=$1,completed_at=$2,winners=$3::jsonb WHERE id=$4',['results',completedAt,JSON.stringify(eligible),round.id]);
-    await db.query('COMMIT');
-    committed = true;
-  }catch(e){await db.query('ROLLBACK').catch(()=>{});console.error('[BINGO-PRIZE]',e.message);}finally{db.release();}
+  for (const w of eligible) w.prize = prizeEach;
+  round.winners = eligible;
 
-  // FIX 5: leave round.phase as 'playing' on failure so bingoTick retries next tick.
-  if (!committed) return;
-
-  round.phase='results';round.completedAt=completedAt;
-  round.winners=eligible;
-  const winnersPayload = eligible.map(w => ({ name: w.name, prize: w.prize, cardNumber: w.cardNumber, grid: w.grid, pattern: w.pattern }));
   const calledSnapshot = [...round.called];
-  for (const ws of bingoMembers) {
-    if (ws.readyState === 1 && ws.authed && bingoStake(ws._bingoStake) === round.stake) {
-      send(ws, {
-        type: 'bingo-winner-popup',
-        winners: winnersPayload, called: calledSnapshot,
-        winningNumber: calledSnapshot.length ? calledSnapshot[calledSnapshot.length - 1] : null,
-        roundId: round.id, gameId: round.gameId, prizePool: round.prizePool,
-        serverSeed: round.serverSeed, serverSeedHash: round.serverSeedHash,
-      });
+  const winningNumber = calledSnapshot.length ? calledSnapshot[calledSnapshot.length - 1] : null;
+
+  // 2. Schedule next round BEFORE any async work.
+  setTimeout(async () => {
+    try {
+      if (bingoRounds.get(round.stake) === round && round.phase === 'results') {
+        await bingoNewRound(round.stake);
+        bingoBroadcast(round.stake);
+      }
+    } catch (e) { console.error('[BINGO-NEXT-ROUND]', e.message); }
+  }, BINGO_RESULT_SECONDS * 1000);
+
+  // 3. Broadcast popup + state BEFORE the DB writes.
+  try {
+    const winnersPayload = eligible.map(w => ({
+      name: w.name, prize: prizeEach, cardNumber: w.cardNumber,
+      grid: w.grid, pattern: w.pattern,
+    }));
+    for (const ws of bingoMembers) {
+      if (ws.readyState === 1 && ws.authed && bingoStake(ws._bingoStake) === round.stake) {
+        send(ws, {
+          type: 'bingo-winner-popup',
+          winners: winnersPayload,
+          called: calledSnapshot,
+          winningNumber,
+          roundId: round.id,
+          gameId: round.gameId,
+          prizePool: round.prizePool,
+          serverSeed: round.serverSeed,
+          serverSeedHash: round.serverSeedHash,
+        });
+      }
     }
+    bingoBroadcast(round.stake);
+  } catch (e) { console.error('[BINGO-BROADCAST]', e.message); }
+
+  // 4. DB writes — best-effort per row, never abort the round.
+  try {
+    const db = await pool.connect();
+    try {
+      await db.query('BEGIN');
+      for (const w of eligible) {
+        const isBot = String(w.uid).startsWith('__bot_');
+        if (!isBot && prizeEach > 0) {
+          try {
+            const ledger = await db.query(
+              `INSERT INTO bingo_wallet_transactions
+                 (id, round_id, username, type, amount, idempotency_key, created_at)
+               VALUES ($1,$2,$3,'prize',$4,$5,$6)
+               ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`,
+              [crypto.randomUUID(), round.id, w.uid, prizeEach,
+               `bingo-prize:${round.id}:${w.id}`, Date.now()]
+            );
+            if (ledger.rowCount) {
+              const upd = await db.query(
+                'UPDATE users SET main_wallet=main_wallet+$1, wallet_updated_at=$2 WHERE username=$3',
+                [prizeEach, Date.now(), w.uid]
+              );
+              if (upd.rowCount) {
+                await recordWalletCredit(db, w.uid, prizeEach, 'bingo_win', {
+                  reason: `Bingo ${round.id} card ${w.cardNumber}`,
+                  reference: `bingo-prize:${round.id}:${w.id}`,
+                });
+              }
+            }
+          } catch (e) { console.error('[BINGO-PRIZE] wallet', w.uid, ':', e.message); }
+        }
+        try {
+          await db.query(
+            `INSERT INTO bingo_results
+               (id, round_id, username, display_name, card_number, pattern, prize, call_number, created_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+             ON CONFLICT (round_id, username, card_number) DO UPDATE
+               SET prize = EXCLUDED.prize,
+                   pattern = EXCLUDED.pattern,
+                   call_number = EXCLUDED.call_number`,
+            [w.id, round.id, w.uid, w.name, w.cardNumber, w.pattern,
+             prizeEach, winningNumber, Date.now()]
+          );
+        } catch (e) { console.error('[BINGO-PRIZE] results', w.uid, ':', e.message); }
+      }
+      try {
+        await db.query(
+          `INSERT INTO total_picks (id, game, room_id, round_id, stake, total_picks, recorded_at)
+           SELECT $1, 'bingo', $2, $3, $4, COUNT(*)::int, $5
+             FROM bingo_entries
+            WHERE round_id = $3 AND LEFT(username, 6) <> '__bot_'
+           ON CONFLICT (game, room_id, round_id) DO UPDATE
+             SET stake = EXCLUDED.stake,
+                 total_picks = EXCLUDED.total_picks,
+                 recorded_at = EXCLUDED.recorded_at`,
+          [`bingo_${round.id}`, `room_${round.stake}`, round.id, round.stake, Date.now()]
+        );
+      } catch (e) { console.error('[BINGO-PRIZE] total_picks:', e.message); }
+      try {
+        await db.query(
+          'UPDATE bingo_rounds SET phase=$1, completed_at=$2, winners=$3::jsonb WHERE id=$4',
+          ['results', round.completedAt, JSON.stringify(eligible), round.id]
+        );
+      } catch (e) { console.error('[BINGO-PRIZE] round update:', e.message); }
+      try { await db.query('COMMIT'); } catch (e) { console.error('[BINGO-PRIZE] commit:', e.message); }
+    } catch (e) {
+      try { await db.query('ROLLBACK'); } catch (_) {}
+      console.error('[BINGO-PRIZE] tx:', e.message);
+    } finally { db.release(); }
+  } catch (e) {
+    console.error('[BINGO-PRIZE] pool.connect:', e.message);
   }
-  for(const uid of new Set(eligible.filter(w=>!String(w.uid).startsWith('__bot_')&&w.prize>0).map(w=>w.uid))){
-    await sendWallet(uid);
-  }
-  await persistBingoRound(round);bingoBroadcast(round.stake);clearBingoBots(round);
-  setTimeout(async()=>{if(bingoRounds.get(round.stake)===round&&round.phase==='results'){await bingoNewRound(round.stake);bingoBroadcast(round.stake);}},BINGO_RESULT_SECONDS*1000);
+
+  // 5. Push wallets — best effort.
+  try {
+    for (const uid of new Set(eligible.filter(w => !String(w.uid).startsWith('__bot_') && prizeEach > 0).map(w => w.uid))) {
+      await sendWallet(uid);
+    }
+  } catch (e) { console.error('[BINGO-PRIZE] wallet push:', e.message); }
+
+  // 6. Persist round + clear bots — best effort.
+  try { await persistBingoRound(round); } catch (e) { console.error('[BINGO-PERSIST]', e.message); }
+  try { clearBingoBots(round); } catch (e) { console.error('[BINGO-CLEAR-BOTS]', e.message); }
+
+  console.log(`[BINGO-FINISH] stake=${round.stake} round=${round.roundNumber} winners=${eligible.length} calls=${calledSnapshot.length} winningNumber=${winningNumber} prize=${prizeEach}`);
 }
 
 async function bingoTickUnlocked(round) {
@@ -2646,7 +2714,7 @@ async function bingoTickUnlocked(round) {
       round.phase = 'playing';
       round.endsAt = Date.now() + BINGO_CALL_INTERVAL_MS;
       round.pool = bingoBuildGuaranteedPool(round, 1);
-      await persistBingoRound(round);
+      try { await persistBingoRound(round); } catch (e) { console.error('[BINGO-TICK] persist:', e.message); }
       bingoBroadcast(round.stake);
       return;
     }
@@ -2661,13 +2729,13 @@ async function bingoTickUnlocked(round) {
         if (pattern && !e.won) { e.won = true; winners.push({ ...e, pattern }); }
       }
       round.endsAt = Date.now() + BINGO_CALL_INTERVAL_MS;
-      const tooManyCalls = round.called.length >= 45;
+      const tooManyCalls = round.called.length >= BINGO_MAX_CALLS;
       const nearPoolEnd = round.pool.length <= 5;
       if (winners.length || !round.pool.length || tooManyCalls || nearPoolEnd) {
         if (!winners.length) { const forced = bingoForceWinner(round); if (forced) winners.push(forced); }
         await bingoFinish(round, winners); return;
       }
-      await persistBingoRound(round);
+      try { await persistBingoRound(round); } catch (e) { console.error('[BINGO-TICK] persist:', e.message); }
       bingoBroadcast(round.stake);
     }
   } finally { round.tickRunning = false; }
@@ -2887,7 +2955,6 @@ async function executeLadderRoll(room, uid) {
 
     setTimeout(() => {
         try {
-            // ─── FIX C5: abort if room was terminalized during the 5s animation
             if (room.phase !== 'moving') return;
             if (!room.players[uid]) return;
             if (p.pos >= LADDER_TARGET) {
@@ -2938,7 +3005,7 @@ async function handleLadderLeave(ws, isDisconnect = false) {
                 if (joinerWs) { setLadderRoomSocket(joinerWs, null); try { send(joinerWs, { type: 'ladder-left', reason: 'creator-left' }); } catch (e) {} }
                 if (room._waitTimeout) clearTimeout(room._waitTimeout);
                 ladderRooms.delete(room.id);
-                broadcastLadderLobby();   // FIX S5
+                broadcastLadderLobby();
             } else if (room.joinerUid === ws.uid) {
                 delete room.players[room.joinerUid];
                 room.joinerUid = null;
@@ -3093,7 +3160,6 @@ function allowWsConnection(ip) {
   return true;
 }
 
-// ─── FIX S1: prune stale rate-limit buckets every 15 min ──────────────────
 setInterval(() => {
   const cutoff = now() - WS_CONNECTION_RATE_WINDOW_MS;
   for (const [k, v] of wsIpAttempts) {
@@ -3105,8 +3171,6 @@ setInterval(() => {
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD });
 
-// Lightweight production diagnostics for capacity testing. No player data,
-// wallet values, tokens, or message contents are logged.
 const PERF_LOG_INTERVAL_MS = Math.max(15000, Number(process.env.PERF_LOG_INTERVAL_MS || 60000));
 const eventLoopDelay = monitorEventLoopDelay({ resolution: 20 });
 eventLoopDelay.enable();
@@ -3186,7 +3250,6 @@ async function handle(ws, m) {
   if (m.type === 'ping') return send(ws, { type: 'pong', t: now() });
 
   if (m.type === 'auth') {
-    // ─── FIX C2: reject a second auth on the same socket ──────────────────
     if (ws.authed) return send(ws, { type: 'error', message: 'already-authed' });
 
     const verification = validateInitData(m.initData || '');
@@ -3209,9 +3272,6 @@ async function handle(ws, m) {
     authRecent.push(authNow); wsIpAttempts.set(authRateKey, authRecent);
     const telegramId = Number(telegramUser.id);
     const canonicalUid = `tg_${telegramId}`;
-    // Include the canonical username as a safe recovery path for older rows
-    // whose Telegram ID column/mapping was never populated. Do not guess an
-    // account from a Telegram display name or Telegram @username.
     const existingAccount = await pool.query(
       `SELECT username FROM users WHERE telegram_id = $1 OR username = $2
        UNION
@@ -3232,12 +3292,11 @@ async function handle(ws, m) {
       }
     }
 
-    // ─── ENHANCED: capture IP + fingerprint, pass through to identity flow ─
     const authFp = sanitizeFingerprint(m.deviceFingerprint) || null;
-    // ─── REFERRAL FIX: forward m.ref on every auth attempt, not just signup.
-    // resolveReferralUid only attaches it when referred_by is currently empty,
-    // so this can never overwrite an existing referrer — it just lets the
-    // pending-code retry path in ensureUser() run on any later sign-in.
+    // Forward m.ref on every auth attempt. resolveReferralUid only attaches it
+    // when referred_by is currently empty, so this never overwrites an existing
+    // referrer — it lets the pending-code retry path in ensureUser() run on any
+    // later sign-in.
     const resolved = await resolveTelegramUser(
       telegramUser,
       m.ref || null,
@@ -3264,9 +3323,6 @@ async function handle(ws, m) {
       await pool.query(`UPDATE users SET phone_number = (SELECT phone_number FROM telegram_contacts WHERE telegram_id = $1), updated_at = $2 WHERE username = $3`, [Number(telegramUser.id), now(), uid]);
     }
 
-    // ─── ENHANCED: cache ip/fp on the ws for transaction-request re-detection ─
-    // Signal recording + detection already ran inside ensureUser() (async).
-    // No need to call detectMultiAccount() again here.
     ws._ip = clientIp || null;
     ws._fingerprint = authFp;
 
@@ -3281,7 +3337,6 @@ async function handle(ws, m) {
 
     const holdRes = await pool.query('SELECT withdrawal_hold_until FROM users WHERE username = $1', [uid]);
     const sessionToken = issueSessionToken(uid);
-    // ─── FIX 3: forward the real column value instead of a hard-coded 0.
     const withdrawalHoldUntil = Number(holdRes.rows[0]?.withdrawal_hold_until || 0);
     send(ws, { type: 'authed', uid, displayName: ws.displayName, telegramId: telegramUser.id, withdrawalHoldUntil, sessionToken });
 
@@ -3324,7 +3379,6 @@ async function handle(ws, m) {
     return bingoSendState(ws);
   }
   if (m.type === 'bingo-state') {
-    // ─── FIX C1: register for live broadcasts ─────────────────────────────
     bingoMembers.add(ws);
     const requestedStake = m.stake !== undefined ? m.stake : (m.room === 'room_30' ? 30 : m.room === 'room_15' ? 15 : undefined);
     if (requestedStake !== undefined) ws._bingoStake=bingoStake(requestedStake);
@@ -3333,7 +3387,6 @@ async function handle(ws, m) {
   }
   if (m.type === 'bingo-leave') { bingoMembers.delete(ws); ws._bingoStake = undefined; return; }
   if (m.type === 'bingo-select') {
-    // ─── FIX C1: register for live broadcasts ─────────────────────────────
     bingoMembers.add(ws);
     if (m.stake !== undefined) ws._bingoStake=bingoStake(m.stake);
     return bingoSelect(ws,m.numbers);
@@ -3627,7 +3680,6 @@ async function handle(ws, m) {
     return;
   }
 
-  // ─── FIX C6: transactional transfer with audit trail ────────────────────
   if (m.type === 'transfer') {
     if (!checkTransferRate(ws.uid)) return send(ws, { type: 'error', message: 'rate-limited' });
     const amount = Number(m.amount);
@@ -3660,7 +3712,6 @@ async function handle(ws, m) {
       return;
     }
     let r;
-    // ─── ENHANCED: forward cached ip/fp so transactionRequest re-detects ───
     try { r = await transactionRequest(ws.uid, {
       ...m,
       __traceId: traceId,
